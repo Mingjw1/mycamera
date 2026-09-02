@@ -70,6 +70,11 @@ class CameraEngine(private val context: Context, private val backgroundHandler: 
                     closeCamera()
                     listener?.onError(error)
                 }
+                override fun onClosed(camera: CameraDevice) {
+                    super.onClosed(camera)
+                    Log.d("CameraEngine", "HAL CameraDevice onClosed callback completed!")
+                    listener?.onCameraClosed()
+                }
             }, backgroundHandler)
         } catch (e: Exception) {
             Log.e("CameraEngine", "Failed to open camera", e)

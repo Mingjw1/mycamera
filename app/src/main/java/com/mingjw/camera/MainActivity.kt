@@ -60,6 +60,9 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
     private var overrideCaptureSize: Size? = null
     private var overrideEisMode = CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF
     private var overrideHdrProfile = 1L // DynamicRangeProfiles.STANDARD
+    private var overrideStreamCombo = 0
+    private var overrideSyncSwitch = false
+    private var pendingCameraId: String? = null
     
     private var backgroundThread: HandlerThread? = null
     private var backgroundHandler: Handler? = null
@@ -98,8 +101,10 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
             
             overrideEisMode = intent.getIntExtra("eis_mode", CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF)
             overrideHdrProfile = intent.getLongExtra("hdr_profile", 1L)
+            overrideStreamCombo = intent.getIntExtra("stream_combo", 0)
+            overrideSyncSwitch = intent.getBooleanExtra("sync_switch", false)
 
-            Log.d("MainActivity", "readIntentParams: parsed pSize=${pWidth}x${pHeight}, cSize=${cWidth}x${cHeight}, eis=$overrideEisMode, hdr=$overrideHdrProfile")
+            Log.d("MainActivity", "readIntentParams: parsed pSize=${pWidth}x${pHeight}, cSize=${cWidth}x${cHeight}, eis=$overrideEisMode, hdr=$overrideHdrProfile, combo=$overrideStreamCombo, sync=$overrideSyncSwitch")
 
             if (pWidth > 0 && pHeight > 0) {
                 overridePreviewSize = Size(pWidth, pHeight)
@@ -324,8 +329,17 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
     }
 
     private fun closeAndReopen() {
-        cameraEngine.closeCamera()
-        if (textureView.isAvailable) cameraEngine.openCamera(currentCameraId, overridePreviewSize, overrideCaptureSize, overrideEisMode, overrideHdrProfile)
+        if (overrideSyncSwitch) {
+            // Synchronous switch: Wait for old camera to completely close (onClosed) before opening next
+            pendingCameraId = currentCameraId
+            cameraEngine.closeCamera()
+        } else {
+            // Asynchronous race: Close current camera and open the next one immediately
+            cameraEngine.closeCamera()
+            if (textureView.isAvailable) {
+                cameraEngine.openCamera(currentCameraId, overridePreviewSize, overrideCaptureSize, overrideEisMode, overrideHdrProfile)
+            }
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -376,12 +390,56 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
         texture.setDefaultBufferSize(previewSize.width, previewSize.height)
         
         val surface = Surface(texture)
-        if (currentMode == CameraMode.PHOTO) {
-            val captureSurface = cameraEngine.streamManager.setupImageReader(backgroundHandler!!) { } 
-            cameraEngine.startPreview(surface, listOf(captureSurface), isVideo = false)
-        } else {
-            if (mediaRecorder == null) prepareMediaRecorder()
-            mediaRecorder?.surface?.let { cameraEngine.startPreview(surface, listOf(it), isVideo = true) }
+        
+        // ----------------------------------------------------------------------------------
+        // Dynamic Stream Combinations Selector for Advanced HAL timing & throughput testing
+        // ----------------------------------------------------------------------------------
+        when (overrideStreamCombo) {
+            1 -> {
+                // Combo A: Preview Only (SurfaceTexture)
+                Log.d("MainActivity", "Configuring Combo 1: Preview Only stream")
+                cameraEngine.startPreview(surface, emptyList(), isVideo = false)
+            }
+            2 -> {
+                // Combo B: Preview + Photo (SurfaceTexture + ImageReader JPEG)
+                Log.d("MainActivity", "Configuring Combo 2: Preview + JPEG streams")
+                val captureSurface = cameraEngine.streamManager.setupImageReader(backgroundHandler!!) { }
+                cameraEngine.startPreview(surface, listOf(captureSurface), isVideo = false)
+            }
+            3 -> {
+                // Combo C: Preview + Video (SurfaceTexture + MediaRecorder Surface)
+                Log.d("MainActivity", "Configuring Combo 3: Preview + Video Recording streams")
+                if (mediaRecorder == null) prepareMediaRecorder()
+                val recordingSurface = mediaRecorder?.surface
+                if (recordingSurface != null) {
+                    cameraEngine.startPreview(surface, listOf(recordingSurface), isVideo = true)
+                } else {
+                    cameraEngine.startPreview(surface, emptyList(), isVideo = false)
+                }
+            }
+            4 -> {
+                // Combo D: Preview + JPEG Photo + Video Surface (All three output streams)
+                Log.d("MainActivity", "Configuring Combo 4: Preview + JPEG + Video recording full stream combination")
+                val captureSurface = cameraEngine.streamManager.setupImageReader(backgroundHandler!!) { }
+                if (mediaRecorder == null) prepareMediaRecorder()
+                val recordingSurface = mediaRecorder?.surface
+                val outputSurfaces = mutableListOf<Surface>()
+                outputSurfaces.add(captureSurface)
+                if (recordingSurface != null) {
+                    outputSurfaces.add(recordingSurface)
+                }
+                cameraEngine.startPreview(surface, outputSurfaces, isVideo = true)
+            }
+            else -> {
+                // Fallback standard behavior based on current active UI tab
+                if (currentMode == CameraMode.PHOTO) {
+                    val captureSurface = cameraEngine.streamManager.setupImageReader(backgroundHandler!!) { } 
+                    cameraEngine.startPreview(surface, listOf(captureSurface), isVideo = false)
+                } else {
+                    if (mediaRecorder == null) prepareMediaRecorder()
+                    mediaRecorder?.surface?.let { cameraEngine.startPreview(surface, listOf(it), isVideo = true) }
+                }
+            }
         }
     }
 
@@ -400,7 +458,19 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
         }
     }
 
-    override fun onCameraClosed() {}
+    override fun onCameraClosed() {
+        runOnUiThread {
+            Log.d("MainActivity", "onCameraClosed: HAL has completed device flush and close!")
+            val pendingId = pendingCameraId
+            if (overrideSyncSwitch && pendingId != null) {
+                pendingCameraId = null
+                Log.d("MainActivity", "onCameraClosed: Triggering delayed open for pending camera: $pendingId")
+                if (textureView.isAvailable) {
+                    cameraEngine.openCamera(pendingId, overridePreviewSize, overrideCaptureSize, overrideEisMode, overrideHdrProfile)
+                }
+            }
+        }
+    }
     override fun onError(error: Int) {
         val errorMsg = when (error) {
             CameraDevice.StateCallback.ERROR_CAMERA_IN_USE -> "ERROR_CAMERA_IN_USE (1)"
