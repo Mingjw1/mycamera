@@ -325,6 +325,13 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
         if (textureView.isAvailable) cameraEngine.openCamera(currentCameraId, overridePreviewSize, overrideCaptureSize, overrideEisMode, overrideHdrProfile)
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        readIntentParams()
+        closeAndReopen()
+    }
+
     override fun onResume() {
         super.onResume()
         if (textureView.isAvailable) cameraEngine.openCamera(currentCameraId, overridePreviewSize, overrideCaptureSize, overrideEisMode, overrideHdrProfile)
