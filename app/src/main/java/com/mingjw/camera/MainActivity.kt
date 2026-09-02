@@ -204,6 +204,17 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
     }
 
     private fun prepareMediaRecorder() {
+        val hasAudioPermission = ActivityCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        if (!hasAudioPermission) {
+            ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.RECORD_AUDIO), 102)
+            Toast.makeText(this, "RECORD_AUDIO permission is required for video recording.", Toast.LENGTH_LONG).show()
+            // Reset UI back to photo mode to prevent mismatched state
+            currentMode = CameraMode.PHOTO
+            modePhoto.setTextColor(0xFFFFCC00.toInt())
+            modeVideo.setTextColor(0xFFFFFFFF.toInt())
+            return
+        }
+
         val videoSize = cameraEngine.streamManager.getVideoSize() ?: return
         videoFile = File(getExternalFilesDir(Environment.DIRECTORY_MOVIES), "VID_${System.currentTimeMillis()}.mp4")
         mediaRecorder?.release()
@@ -360,5 +371,9 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
         backgroundHandler = null
     }
 
-    private fun allPermissionsGranted() = ActivityCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+    private fun allPermissionsGranted(): Boolean {
+        val cameraGranted = ActivityCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        val audioGranted = ActivityCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        return cameraGranted && audioGranted
+    }
 }
