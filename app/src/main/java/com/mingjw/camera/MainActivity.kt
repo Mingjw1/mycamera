@@ -332,7 +332,11 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
             }
         }
         
-        val surface = Surface(textureView.surfaceTexture)
+        val texture = textureView.surfaceTexture ?: return
+        // CRITICAL FIX: Set the default buffer size to match the camera preview stream size
+        texture.setDefaultBufferSize(previewSize.width, previewSize.height)
+        
+        val surface = Surface(texture)
         if (currentMode == CameraMode.PHOTO) {
             val captureSurface = cameraEngine.streamManager.setupImageReader(backgroundHandler!!) { } 
             cameraEngine.startPreview(surface, listOf(captureSurface), isVideo = false)
