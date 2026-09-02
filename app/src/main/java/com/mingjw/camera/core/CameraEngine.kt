@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.hardware.camera2.*
 import android.os.Handler
 import android.util.Log
+import android.util.Size
 import android.view.Surface
 import androidx.core.app.ActivityCompat
 
@@ -34,10 +35,17 @@ class CameraEngine(private val context: Context, private val backgroundHandler: 
     }
 
     @SuppressLint("MissingPermission")
-    fun openCamera(cameraId: String) {
+    fun openCamera(
+        cameraId: String,
+        overridePreviewSize: Size? = null,
+        overrideCaptureSize: Size? = null
+    ) {
         try {
             val characteristics = cameraManager.getCameraCharacteristics(cameraId)
             zoomController.updateCamera(characteristics)
+            
+            // Set override sizes before selecting optimal sizes
+            streamManager.setOverrideSizes(overridePreviewSize, overrideCaptureSize, null)
             streamManager.selectOptimalSizes(characteristics, 4.0/3.0) // Default 4:3
             
             cameraManager.openCamera(cameraId, object : CameraDevice.StateCallback() {

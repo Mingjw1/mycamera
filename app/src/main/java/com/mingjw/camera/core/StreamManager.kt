@@ -11,7 +11,7 @@ import android.util.Size
 import android.view.Surface
 import java.util.*
 
-class StreamManager(private val context: Context) {
+class StreamManager(private val context: Context?) {
 
     private var previewSize: Size? = null
     private var captureSize: Size? = null
@@ -20,20 +20,45 @@ class StreamManager(private val context: Context) {
     private var imageReader: ImageReader? = null
     private var mediaRecorder: MediaRecorder? = null
 
+    private var overridePreviewSize: Size? = null
+    private var overrideCaptureSize: Size? = null
+    private var overrideVideoSize: Size? = null
+
+    fun setOverrideSizes(preview: Size?, capture: Size?, video: Size?) {
+        this.overridePreviewSize = preview
+        this.overrideCaptureSize = capture
+        this.overrideVideoSize = video
+    }
+
+    fun getOverridePreviewSize() = overridePreviewSize
+    fun getOverrideCaptureSize() = overrideCaptureSize
+
     fun selectOptimalSizes(characteristics: CameraCharacteristics, ratio: Double) {
         val map = characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: return
         
         // 1. Preview (SurfaceTexture)
-        val previewSizes = map.getOutputSizes(android.graphics.SurfaceTexture::class.java)
-        previewSize = findOptimalSize(previewSizes, ratio, 1920) // Limit to 1080p for preview
+        if (overridePreviewSize != null) {
+            previewSize = overridePreviewSize
+        } else {
+            val previewSizes = map.getOutputSizes(android.graphics.SurfaceTexture::class.java)
+            previewSize = findOptimalSize(previewSizes, ratio, 1920) // Limit to 1080p for preview
+        }
         
         // 2. Capture (JPEG)
-        val captureSizes = map.getOutputSizes(ImageFormat.JPEG)
-        captureSize = findOptimalSize(captureSizes, ratio, 4032) // Typical 12MP
+        if (overrideCaptureSize != null) {
+            captureSize = overrideCaptureSize
+        } else {
+            val captureSizes = map.getOutputSizes(ImageFormat.JPEG)
+            captureSize = findOptimalSize(captureSizes, ratio, 4032) // Typical 12MP
+        }
 
         // 3. Video (MediaRecorder)
-        val videoSizes = map.getOutputSizes(MediaRecorder::class.java) ?: previewSizes
-        videoSize = findOptimalSize(videoSizes, ratio, 3840) // Target 4K
+        if (overrideVideoSize != null) {
+            videoSize = overrideVideoSize
+        } else {
+            val videoSizes = map.getOutputSizes(MediaRecorder::class.java) ?: map.getOutputSizes(android.graphics.SurfaceTexture::class.java)
+            videoSize = findOptimalSize(videoSizes, ratio, 3840) // Target 4K
+        }
     }
 
     private fun findOptimalSize(sizes: Array<Size>, ratio: Double, maxWidth: Int): Size {
