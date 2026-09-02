@@ -13,6 +13,7 @@ import android.os.Environment
 import android.os.Handler
 import android.os.HandlerThread
 import android.util.Log
+import android.util.Size
 import android.view.ScaleGestureDetector
 import android.view.Surface
 import android.view.TextureView
@@ -55,12 +56,17 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
     private var mediaRecorder: MediaRecorder? = null
     private var videoFile: File? = null
     
+    private var overridePreviewSize: Size? = null
+    private var overrideCaptureSize: Size? = null
+    
     private var backgroundThread: HandlerThread? = null
     private var backgroundHandler: Handler? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
+
+        readIntentParams()
 
         mediaRepo = MediaRepository(this)
         initViews()
@@ -75,6 +81,24 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
                 Manifest.permission.READ_EXTERNAL_STORAGE,
                 Manifest.permission.WRITE_EXTERNAL_STORAGE
             ), 101)
+        }
+    }
+
+    private fun readIntentParams() {
+        val intentCameraId = intent.getStringExtra("camera_id")
+        if (intentCameraId != null) {
+            currentCameraId = intentCameraId
+            val pWidth = intent.getIntExtra("preview_width", -1)
+            val pHeight = intent.getIntExtra("preview_height", -1)
+            val cWidth = intent.getIntExtra("capture_width", -1)
+            val cHeight = intent.getIntExtra("capture_height", -1)
+            
+            if (pWidth > 0 && pHeight > 0) {
+                overridePreviewSize = Size(pWidth, pHeight)
+            }
+            if (cWidth > 0 && cHeight > 0) {
+                overrideCaptureSize = Size(cWidth, cHeight)
+            }
         }
     }
 
@@ -120,11 +144,17 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
                 "3" -> "4"
                 else -> "0"
             }
+            // Clear overrides when manually switching cameras to prevent size incompatibilities
+            overridePreviewSize = null
+            overrideCaptureSize = null
             closeAndReopen()
         }
 
         findViewById<ImageButton>(R.id.btn_switch).setOnLongClickListener {
             currentCameraId = "4"
+            // Clear overrides on long press switcher
+            overridePreviewSize = null
+            overrideCaptureSize = null
             closeAndReopen()
             true
         }
@@ -253,14 +283,14 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
 
     private fun closeAndReopen() {
         cameraEngine.closeCamera()
-        if (textureView.isAvailable) cameraEngine.openCamera(currentCameraId)
+        if (textureView.isAvailable) cameraEngine.openCamera(currentCameraId, overridePreviewSize, overrideCaptureSize)
     }
 
     override fun onResume() {
         super.onResume()
-        if (textureView.isAvailable) cameraEngine.openCamera(currentCameraId)
+        if (textureView.isAvailable) cameraEngine.openCamera(currentCameraId, overridePreviewSize, overrideCaptureSize)
         else textureView.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
-            override fun onSurfaceTextureAvailable(s: SurfaceTexture, w: Int, h: Int) { cameraEngine.openCamera(currentCameraId) }
+            override fun onSurfaceTextureAvailable(s: SurfaceTexture, w: Int, h: Int) { cameraEngine.openCamera(currentCameraId, overridePreviewSize, overrideCaptureSize) }
             override fun onSurfaceTextureSizeChanged(s: SurfaceTexture, w: Int, h: Int) {}
             override fun onSurfaceTextureDestroyed(s: SurfaceTexture) = true
             override fun onSurfaceTextureUpdated(s: SurfaceTexture) {}
@@ -276,15 +306,43 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
     override fun onCameraOpened(characteristics: CameraCharacteristics) {
         zoomController.updateCamera(characteristics)
         val previewSize = cameraEngine.streamManager.getPreviewSize() ?: return
-        runOnUiThread { textureView.setAspectRatio(previewSize.height, previewSize.width) }
-        val surface = Surface(textureView.surfaceTexture)
+        val captureSize = cameraEngine.streamManager.getCaptureSize()
         
+        runOnUiThread { 
+            // Display exact preview and capture overrides in top control bar
+            txtResInfo.text = "Pre: ${previewSize.width}x${previewSize.height} | Cap: ${captureSize?.width}x${captureSize?.height}"
+            
+            // Adapt to orientation to avoid stretching on Foldables & Normal Rotation
+            val isLandscape = resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+            if (isLandscape) {
+                textureView.setAspectRatio(previewSize.width, previewSize.height)
+            } else {
+                textureView.setAspectRatio(previewSize.height, previewSize.width)
+            }
+        }
+        
+        val surface = Surface(textureView.surfaceTexture)
         if (currentMode == CameraMode.PHOTO) {
             val captureSurface = cameraEngine.streamManager.setupImageReader(backgroundHandler!!) { } 
             cameraEngine.startPreview(surface, listOf(captureSurface), isVideo = false)
         } else {
             if (mediaRecorder == null) prepareMediaRecorder()
             mediaRecorder?.surface?.let { cameraEngine.startPreview(surface, listOf(it), isVideo = true) }
+        }
+    }
+
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        val previewSize = cameraEngine.streamManager.getPreviewSize()
+        if (previewSize != null) {
+            val isLandscape = newConfig.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+            runOnUiThread {
+                if (isLandscape) {
+                    textureView.setAspectRatio(previewSize.width, previewSize.height)
+                } else {
+                    textureView.setAspectRatio(previewSize.height, previewSize.width)
+                }
+            }
         }
     }
 
