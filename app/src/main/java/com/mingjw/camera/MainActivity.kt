@@ -183,11 +183,29 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
         setupZoomControls()
     }
 
+    private fun updateShutterButton(recording: Boolean) {
+        val drawables = btnShutter.background as? android.graphics.drawable.LayerDrawable ?: return
+        val innerCircle = drawables.getDrawable(1)
+        if (currentMode == CameraMode.VIDEO) {
+            if (recording) {
+                // Recording state: Tint inner circle to darker red
+                innerCircle?.setTint(0xFFFF3300.toInt())
+            } else {
+                // Video Mode Ready state: Tint inner circle to bright recording red
+                innerCircle?.setTint(0xFFFF0000.toInt())
+            }
+        } else {
+            // Photo Mode: Clear any tint and restore to clean white
+            innerCircle?.setTintList(null)
+        }
+    }
+
     private fun switchMode(mode: CameraMode) {
         if (currentMode == mode) return
         currentMode = mode
         modePhoto.setTextColor(if (mode == CameraMode.PHOTO) 0xFFFFCC00.toInt() else 0xFFFFFFFF.toInt())
         modeVideo.setTextColor(if (mode == CameraMode.VIDEO) 0xFFFFCC00.toInt() else 0xFFFFFFFF.toInt())
+        updateShutterButton(recording = false)
         if (mode == CameraMode.VIDEO) prepareMediaRecorder()
         closeAndReopen()
     }
@@ -218,6 +236,7 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
             currentMode = CameraMode.PHOTO
             modePhoto.setTextColor(0xFFFFCC00.toInt())
             modeVideo.setTextColor(0xFFFFFFFF.toInt())
+            updateShutterButton(recording = false)
             return
         }
 
@@ -242,13 +261,13 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
         try {
             mediaRecorder?.start()
             isRecording = true
-            btnShutter.setColorFilter(android.graphics.Color.RED)
+            updateShutterButton(recording = true)
         } catch (e: Exception) { Log.e("MainActivity", "Record start failed", e) }
     }
 
     private fun stopRecording() {
         isRecording = false
-        btnShutter.clearColorFilter()
+        updateShutterButton(recording = false)
         try {
             mediaRecorder?.stop()
             mediaRecorder?.reset()
@@ -284,13 +303,7 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
     }
 
     private fun setZoom(zoom: Float) {
-        val targetId = zoomController.getTargetCameraId(zoom, currentCameraId)
-        if (targetId != currentCameraId) {
-            currentCameraId = targetId
-            closeAndReopen()
-        } else {
-            cameraEngine.setZoom(zoom, currentCameraId)
-        }
+        cameraEngine.setZoom(zoom, currentCameraId)
         txtZoomValue.text = String.format("%.1fx", zoom)
     }
 
