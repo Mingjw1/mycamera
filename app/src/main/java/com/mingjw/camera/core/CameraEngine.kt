@@ -5,6 +5,7 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.pm.PackageManager
 import android.hardware.camera2.*
+import android.os.Build
 import android.os.Handler
 import android.util.Log
 import android.util.Size
@@ -18,6 +19,9 @@ class CameraEngine(private val context: Context, private val backgroundHandler: 
     private var captureSession: CameraCaptureSession? = null
     private var previewRequestBuilder: CaptureRequest.Builder? = null
     
+    private var selectedEisMode = CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF
+    private var selectedHdrProfile = 1L // DynamicRangeProfiles.STANDARD
+
     val zoomController = ZoomController()
     var metadataProcessor = MetadataProcessor()
     val streamManager = StreamManager(context)
@@ -38,9 +42,14 @@ class CameraEngine(private val context: Context, private val backgroundHandler: 
     fun openCamera(
         cameraId: String,
         overridePreviewSize: Size? = null,
-        overrideCaptureSize: Size? = null
+        overrideCaptureSize: Size? = null,
+        eisMode: Int = CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF,
+        hdrProfile: Long = 1L
     ) {
         try {
+            selectedEisMode = eisMode
+            selectedHdrProfile = hdrProfile
+
             val characteristics = cameraManager.getCameraCharacteristics(cameraId)
             zoomController.updateCamera(characteristics)
             
@@ -80,12 +89,26 @@ class CameraEngine(private val context: Context, private val backgroundHandler: 
             }
             
             previewRequestBuilder = builder
+
+            // 1. Apply Video/Preview Stabilization (EIS)
+            builder.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, selectedEisMode)
+            
+            // 2. Hybrid OIS + EIS: If EIS is enabled, also enable OIS if the lens supports it
+            val characteristics = cameraManager.getCameraCharacteristics(camera.id)
+            val oisModes = characteristics.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION)
+            val hasOis = oisModes != null && oisModes.contains(CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON)
+            if (hasOis && selectedEisMode != CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF) {
+                builder.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON)
+            } else {
+                builder.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_OFF)
+            }
+
             zoomController.applyZoom(zoomController.getGlobalZoom(), builder, camera.id)
 
             val sessionSurfaces = mutableListOf(previewSurface)
             sessionSurfaces.addAll(otherSurfaces)
 
-            camera.createCaptureSession(sessionSurfaces, object : CameraCaptureSession.StateCallback() {
+            val stateCallback = object : CameraCaptureSession.StateCallback() {
                 override fun onConfigured(session: CameraCaptureSession) {
                     captureSession = session
                     updateRepeatingRequest()
@@ -93,7 +116,32 @@ class CameraEngine(private val context: Context, private val backgroundHandler: 
                 override fun onConfigureFailed(session: CameraCaptureSession) {
                     Log.e("CameraEngine", "Failed to configure session")
                 }
-            }, backgroundHandler)
+            }
+
+            // 3. Modern 10-bit HDR Configuration via OutputConfiguration & SessionConfiguration
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && selectedHdrProfile != 1L) {
+                val outputConfigs = mutableListOf<android.hardware.camera2.params.OutputConfiguration>()
+                
+                val previewConfig = android.hardware.camera2.params.OutputConfiguration(previewSurface)
+                previewConfig.dynamicRangeProfile = selectedHdrProfile
+                outputConfigs.add(previewConfig)
+
+                otherSurfaces.forEach { surface ->
+                    val otherConfig = android.hardware.camera2.params.OutputConfiguration(surface)
+                    otherConfig.dynamicRangeProfile = selectedHdrProfile
+                    outputConfigs.add(otherConfig)
+                }
+
+                val sessionConfig = android.hardware.camera2.params.SessionConfiguration(
+                    android.hardware.camera2.params.SessionConfiguration.SESSION_REGULAR,
+                    outputConfigs,
+                    context.mainExecutor,
+                    stateCallback
+                )
+                camera.createCaptureSession(sessionConfig)
+            } else {
+                camera.createCaptureSession(sessionSurfaces, stateCallback, backgroundHandler)
+            }
         } catch (e: Exception) {
             Log.e("CameraEngine", "Failed to start preview", e)
         }

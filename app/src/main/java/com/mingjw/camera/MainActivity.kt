@@ -58,6 +58,8 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
     
     private var overridePreviewSize: Size? = null
     private var overrideCaptureSize: Size? = null
+    private var overrideEisMode = CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF
+    private var overrideHdrProfile = 1L // DynamicRangeProfiles.STANDARD
     
     private var backgroundThread: HandlerThread? = null
     private var backgroundHandler: Handler? = null
@@ -93,6 +95,9 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
             val cWidth = intent.getIntExtra("capture_width", -1)
             val cHeight = intent.getIntExtra("capture_height", -1)
             
+            overrideEisMode = intent.getIntExtra("eis_mode", CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF)
+            overrideHdrProfile = intent.getLongExtra("hdr_profile", 1L)
+
             if (pWidth > 0 && pHeight > 0) {
                 overridePreviewSize = Size(pWidth, pHeight)
             }
@@ -153,6 +158,8 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
             // Clear custom overrides when switching front/back to prevent resolution mismatches
             overridePreviewSize = null
             overrideCaptureSize = null
+            overrideEisMode = CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF
+            overrideHdrProfile = 1L // STANDARD
             closeAndReopen()
         }
 
@@ -161,6 +168,8 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
             // Clear overrides on long press switcher
             overridePreviewSize = null
             overrideCaptureSize = null
+            overrideEisMode = CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF
+            overrideHdrProfile = 1L // STANDARD
             closeAndReopen()
             true
         }
@@ -313,14 +322,14 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
 
     private fun closeAndReopen() {
         cameraEngine.closeCamera()
-        if (textureView.isAvailable) cameraEngine.openCamera(currentCameraId, overridePreviewSize, overrideCaptureSize)
+        if (textureView.isAvailable) cameraEngine.openCamera(currentCameraId, overridePreviewSize, overrideCaptureSize, overrideEisMode, overrideHdrProfile)
     }
 
     override fun onResume() {
         super.onResume()
-        if (textureView.isAvailable) cameraEngine.openCamera(currentCameraId, overridePreviewSize, overrideCaptureSize)
+        if (textureView.isAvailable) cameraEngine.openCamera(currentCameraId, overridePreviewSize, overrideCaptureSize, overrideEisMode, overrideHdrProfile)
         else textureView.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
-            override fun onSurfaceTextureAvailable(s: SurfaceTexture, w: Int, h: Int) { cameraEngine.openCamera(currentCameraId, overridePreviewSize, overrideCaptureSize) }
+            override fun onSurfaceTextureAvailable(s: SurfaceTexture, w: Int, h: Int) { cameraEngine.openCamera(currentCameraId, overridePreviewSize, overrideCaptureSize, overrideEisMode, overrideHdrProfile) }
             override fun onSurfaceTextureSizeChanged(s: SurfaceTexture, w: Int, h: Int) {}
             override fun onSurfaceTextureDestroyed(s: SurfaceTexture) = true
             override fun onSurfaceTextureUpdated(s: SurfaceTexture) {}

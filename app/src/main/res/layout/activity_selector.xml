@@ -90,6 +90,50 @@
             app:layout_constraintStart_toStartOf="parent"
             app:layout_constraintEnd_toEndOf="parent" />
 
+        <TextView
+            android:id="@+id/lbl_stabilization"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Select Video Stabilization (EIS/OIS)"
+            android:textColor="#FFCC00"
+            android:textSize="14sp"
+            android:textStyle="bold"
+            android:layout_marginTop="20dp"
+            app:layout_constraintTop_toBottomOf="@id/spinner_capture_res"
+            app:layout_constraintStart_toStartOf="parent" />
+
+        <Spinner
+            android:id="@+id/spinner_stabilization"
+            android:layout_width="0dp"
+            android:layout_height="48dp"
+            android:backgroundTint="#FFFFFF"
+            android:layout_marginTop="8dp"
+            app:layout_constraintTop_toBottomOf="@id/lbl_stabilization"
+            app:layout_constraintStart_toStartOf="parent"
+            app:layout_constraintEnd_toEndOf="parent" />
+
+        <TextView
+            android:id="@+id/lbl_dynamic_range"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Select Dynamic Range Profile (10-bit HDR)"
+            android:textColor="#FFCC00"
+            android:textSize="14sp"
+            android:textStyle="bold"
+            android:layout_marginTop="20dp"
+            app:layout_constraintTop_toBottomOf="@id/spinner_stabilization"
+            app:layout_constraintStart_toStartOf="parent" />
+
+        <Spinner
+            android:id="@+id/spinner_dynamic_range"
+            android:layout_width="0dp"
+            android:layout_height="48dp"
+            android:backgroundTint="#FFFFFF"
+            android:layout_marginTop="8dp"
+            app:layout_constraintTop_toBottomOf="@id/lbl_dynamic_range"
+            app:layout_constraintStart_toStartOf="parent"
+            app:layout_constraintEnd_toEndOf="parent" />
+
         <Button
             android:id="@+id/btn_open_camera"
             android:layout_width="0dp"
@@ -101,7 +145,7 @@
             android:textSize="16sp"
             android:layout_marginTop="40dp"
             android:layout_marginBottom="24dp"
-            app:layout_constraintTop_toBottomOf="@id/spinner_capture_res"
+            app:layout_constraintTop_toBottomOf="@id/spinner_dynamic_range"
             app:layout_constraintBottom_toBottomOf="parent"
             app:layout_constraintStart_toStartOf="parent"
             app:layout_constraintEnd_toEndOf="parent" />

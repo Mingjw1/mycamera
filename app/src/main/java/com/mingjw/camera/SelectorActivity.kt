@@ -8,6 +8,8 @@ import android.graphics.ImageFormat
 import android.graphics.SurfaceTexture
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
+import android.hardware.camera2.CameraMetadata
+import android.os.Build
 import android.os.Bundle
 import android.util.Size
 import android.view.View
@@ -25,10 +27,16 @@ class SelectorActivity : AppCompatActivity() {
     private lateinit var spinnerCameraId: Spinner
     private lateinit var spinnerPreviewRes: Spinner
     private lateinit var spinnerCaptureRes: Spinner
+    private lateinit var spinnerStabilization: Spinner
+    private lateinit var spinnerDynamicRange: Spinner
     private lateinit var btnOpenCamera: Button
 
     private lateinit var cameraManager: CameraManager
     private val cameraPermissionCode = 200
+
+    // Dynamic Lists to map spinner selection to actual Camera2 modes
+    private val stabilizationModes = mutableListOf<Int>()
+    private val dynamicRangeProfiles = mutableListOf<Long>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -37,6 +45,8 @@ class SelectorActivity : AppCompatActivity() {
         spinnerCameraId = findViewById(R.id.spinner_camera_id)
         spinnerPreviewRes = findViewById(R.id.spinner_preview_res)
         spinnerCaptureRes = findViewById(R.id.spinner_capture_res)
+        spinnerStabilization = findViewById(R.id.spinner_stabilization)
+        spinnerDynamicRange = findViewById(R.id.spinner_dynamic_range)
         btnOpenCamera = findViewById(R.id.btn_open_camera)
 
         cameraManager = getSystemService(Context.CAMERA_SERVICE) as CameraManager
@@ -133,8 +143,91 @@ class SelectorActivity : AppCompatActivity() {
             captureAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
             spinnerCaptureRes.adapter = captureAdapter
 
+            // 1. Video Stabilization (EIS/OIS) capabilities
+            stabilizationModes.clear()
+            val stabDisplayList = mutableListOf<String>()
+
+            stabilizationModes.add(CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF)
+            stabDisplayList.add("Stabilization: Off")
+
+            val videoStabModes = chars.get(CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES)
+            if (videoStabModes != null) {
+                if (videoStabModes.contains(CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_ON)) {
+                    stabilizationModes.add(CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_ON)
+                    stabDisplayList.add("Standard EIS (On)")
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    val previewStab = CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_PREVIEW_STABILIZATION
+                    if (videoStabModes.contains(previewStab)) {
+                        stabilizationModes.add(previewStab)
+                        stabDisplayList.add("Preview EIS 2.0 (Movie Co-op)")
+                    }
+                }
+            }
+            
+            // Check for OIS Co-op availability and append helper label
+            val oisModes = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION)
+            val hasOis = oisModes != null && oisModes.contains(CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON)
+            if (hasOis) {
+                for (i in 0 until stabDisplayList.size) {
+                    if (stabilizationModes[i] != CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF) {
+                        stabDisplayList[i] = stabDisplayList[i] + " + OIS"
+                    }
+                }
+            }
+
+            val stabAdapter = ArrayAdapter(this, android.R.layout.simple_spinner_item, stabDisplayList)
+            stabAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+            spinnerStabilization.adapter = stabAdapter
+
+
+            // 2. Dynamic Range Profiles (10-bit HDR) capabilities
+            dynamicRangeProfiles.clear()
+            val hdrDisplayList = mutableListOf<String>()
+
+            // Default SDR Profile
+            // DynamicRangeProfiles.STANDARD = 1
+            dynamicRangeProfiles.add(1L)
+            hdrDisplayList.add("SDR (Standard 8-bit)")
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                val profilesObj = chars.get(CameraCharacteristics.REQUEST_AVAILABLE_DYNAMIC_RANGE_PROFILES)
+                if (profilesObj != null) {
+                    val supported = profilesObj.supportedProfiles
+                    val hlgProfile = android.hardware.camera2.params.DynamicRangeProfiles.HLG10
+                    if (supported.contains(hlgProfile)) {
+                        dynamicRangeProfiles.add(hlgProfile)
+                        hdrDisplayList.add("HLG10 (10-bit HDR)")
+                    }
+                    val hdr10Profile = android.hardware.camera2.params.DynamicRangeProfiles.HDR10
+                    if (supported.contains(hdr10Profile)) {
+                        dynamicRangeProfiles.add(hdr10Profile)
+                        hdrDisplayList.add("HDR10 (10-bit Static HDR)")
+                    }
+                    val hdr10PlusProfile = android.hardware.camera2.params.DynamicRangeProfiles.HDR10_PLUS
+                    if (supported.contains(hdr10PlusProfile)) {
+                        dynamicRangeProfiles.add(hdr10PlusProfile)
+                        hdrDisplayList.add("HDR10+ (10-bit Dynamic HDR)")
+                    }
+                    val dolbyOem = android.hardware.camera2.params.DynamicRangeProfiles.DOLBY_VISION_10B_HDR_OEM
+                    if (supported.contains(dolbyOem)) {
+                        dynamicRangeProfiles.add(dolbyOem)
+                        hdrDisplayList.add("Dolby Vision OEM (10-bit HDR)")
+                    }
+                    val dolbyRef = android.hardware.camera2.params.DynamicRangeProfiles.DOLBY_VISION_10B_HDR_REF
+                    if (supported.contains(dolbyRef)) {
+                        dynamicRangeProfiles.add(dolbyRef)
+                        hdrDisplayList.add("Dolby Vision REF (10-bit HDR)")
+                    }
+                }
+            }
+
+            val hdrAdapter = ArrayAdapter(this, android.R.layout.simple_spinner_item, hdrDisplayList)
+            hdrAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+            spinnerDynamicRange.adapter = hdrAdapter
+
         } catch (e: Exception) {
-            Toast.makeText(this, "Failed to load resolutions: ${e.message}", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "Failed to load resolutions/profiles: ${e.message}", Toast.LENGTH_LONG).show()
         }
     }
 
@@ -162,12 +255,21 @@ class SelectorActivity : AppCompatActivity() {
         val pSize = previewStr.split("x")
         val cSize = captureStr.split("x")
 
+        // Read stabilization and HDR profile selections
+        val stabPos = spinnerStabilization.selectedItemPosition
+        val selectedStab = if (stabPos >= 0 && stabPos < stabilizationModes.size) stabilizationModes[stabPos] else CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF
+        
+        val hdrPos = spinnerDynamicRange.selectedItemPosition
+        val selectedHdr = if (hdrPos >= 0 && hdrPos < dynamicRangeProfiles.size) dynamicRangeProfiles[hdrPos] else 1L // STANDARD
+
         val intent = Intent(this, MainActivity::class.java).apply {
             putExtra("camera_id", selectedId)
             putExtra("preview_width", pSize[0].toInt())
             putExtra("preview_height", pSize[1].toInt())
             putExtra("capture_width", cSize[0].toInt())
             putExtra("capture_height", cSize[1].toInt())
+            putExtra("eis_mode", selectedStab)
+            putExtra("hdr_profile", selectedHdr)
         }
         startActivity(intent)
     }
