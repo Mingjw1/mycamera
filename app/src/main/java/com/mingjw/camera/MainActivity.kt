@@ -88,6 +88,7 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
 
     private fun readIntentParams() {
         val intentCameraId = intent.getStringExtra("camera_id")
+        Log.d("MainActivity", "readIntentParams: intentCameraId = $intentCameraId")
         if (intentCameraId != null) {
             currentCameraId = intentCameraId
             val pWidth = intent.getIntExtra("preview_width", -1)
@@ -97,6 +98,8 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
             
             overrideEisMode = intent.getIntExtra("eis_mode", CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF)
             overrideHdrProfile = intent.getLongExtra("hdr_profile", 1L)
+
+            Log.d("MainActivity", "readIntentParams: parsed pSize=${pWidth}x${pHeight}, cSize=${cWidth}x${cHeight}, eis=$overrideEisMode, hdr=$overrideHdrProfile")
 
             if (pWidth > 0 && pHeight > 0) {
                 overridePreviewSize = Size(pWidth, pHeight)
@@ -327,6 +330,7 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        Log.d("MainActivity", "onNewIntent: Received new intent with action = ${intent.action}")
         setIntent(intent)
         readIntentParams()
         closeAndReopen()
