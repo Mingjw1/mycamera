@@ -137,14 +137,20 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
         }
 
         findViewById<ImageButton>(R.id.btn_switch).setOnClickListener {
-            currentCameraId = when (currentCameraId) {
-                "0" -> "1"
-                "1" -> "2"
-                "2" -> "3"
-                "3" -> "4"
-                else -> "0"
+            currentCameraId = try {
+                val cameraManager = getSystemService(Context.CAMERA_SERVICE) as CameraManager
+                val chars = cameraManager.getCameraCharacteristics(currentCameraId)
+                val facing = chars.get(CameraCharacteristics.LENS_FACING)
+                if (facing == CameraCharacteristics.LENS_FACING_FRONT) {
+                    "0" // Switch to Primary Rear
+                } else {
+                    "1" // Switch to Primary Front
+                }
+            } catch (e: Exception) {
+                // Fallback to basic toggle if characteristics query fails
+                if (currentCameraId == "0") "1" else "0"
             }
-            // Clear overrides when manually switching cameras to prevent size incompatibilities
+            // Clear custom overrides when switching front/back to prevent resolution mismatches
             overridePreviewSize = null
             overrideCaptureSize = null
             closeAndReopen()
@@ -362,7 +368,19 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
     }
 
     override fun onCameraClosed() {}
-    override fun onError(error: Int) {}
+    override fun onError(error: Int) {
+        val errorMsg = when (error) {
+            CameraDevice.StateCallback.ERROR_CAMERA_IN_USE -> "ERROR_CAMERA_IN_USE (1)"
+            CameraDevice.StateCallback.ERROR_MAX_CAMERAS_IN_USE -> "ERROR_MAX_CAMERAS_IN_USE (2)"
+            CameraDevice.StateCallback.ERROR_CAMERA_DISABLED -> "ERROR_CAMERA_DISABLED (3)"
+            CameraDevice.StateCallback.ERROR_CAMERA_DEVICE -> "ERROR_CAMERA_DEVICE (4)"
+            CameraDevice.StateCallback.ERROR_CAMERA_SERVICE -> "ERROR_CAMERA_SERVICE (5)"
+            else -> "UNKNOWN_ERROR ($error)"
+        }
+        runOnUiThread {
+            Toast.makeText(this@MainActivity, "Camera Open Failed: $errorMsg", Toast.LENGTH_LONG).show()
+        }
+    }
 
     private fun startBackgroundThread() {
         backgroundThread = HandlerThread("CameraBackground").also { it.start() }
