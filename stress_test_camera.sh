@@ -44,7 +44,7 @@ while true; do
         --ei capture_width 1920 \
         --ei capture_height 1080 \
         --ei stream_combo ${STREAM_COMBO} \
-        --eb sync_switch ${SYNC_SWITCH} >/dev/null
+        --ez sync_switch ${SYNC_SWITCH} >/dev/null
     
     sleep ${DELAY}
 
@@ -56,7 +56,7 @@ while true; do
         --ei capture_width 1920 \
         --ei capture_height 1080 \
         --ei stream_combo ${STREAM_COMBO} \
-        --eb sync_switch ${SYNC_SWITCH} >/dev/null
+        --ez sync_switch ${SYNC_SWITCH} >/dev/null
 
     sleep ${DELAY}
 done

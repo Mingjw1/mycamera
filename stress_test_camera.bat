@@ -60,7 +60,7 @@ adb shell am start -n com.mingjw.camera/.MainActivity ^
   --ei capture_width 1920 ^
   --ei capture_height 1080 ^
   --ei stream_combo %STREAM_COMBO% ^
-  --eb sync_switch %SYNC_SWITCH% >nul
+  --ez sync_switch %SYNC_SWITCH% >nul
 
 :: Precise millisecond sleep via PowerShell
 powershell -NoProfile -Command "Start-Sleep -Milliseconds %DELAY_MS%"
@@ -73,7 +73,7 @@ adb shell am start -n com.mingjw.camera/.MainActivity ^
   --ei capture_width 1920 ^
   --ei capture_height 1080 ^
   --ei stream_combo %STREAM_COMBO% ^
-  --eb sync_switch %SYNC_SWITCH% >nul
+  --ez sync_switch %SYNC_SWITCH% >nul
 
 powershell -NoProfile -Command "Start-Sleep -Milliseconds %DELAY_MS%"
 
