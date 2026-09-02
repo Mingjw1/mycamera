@@ -1,0 +1,306 @@
+package com.mingjw.camera
+
+import android.Manifest
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.SurfaceTexture
+import android.hardware.camera2.*
+import android.media.MediaRecorder
+import android.os.Build
+import android.os.Bundle
+import android.os.Environment
+import android.os.Handler
+import android.os.HandlerThread
+import android.util.Log
+import android.view.ScaleGestureDetector
+import android.view.Surface
+import android.view.TextureView
+import android.widget.ImageButton
+import android.widget.ImageView
+import android.widget.SeekBar
+import android.widget.TextView
+import android.widget.Toast
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.app.ActivityCompat
+import com.mingjw.camera.core.*
+import com.mingjw.camera.algo.AlgorithmAdapter
+import java.io.File
+
+enum class CameraMode { PHOTO, VIDEO }
+
+class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
+
+    // UI Components
+    private lateinit var textureView: AutoFitTextureView
+    private lateinit var btnShutter: ImageButton
+    private lateinit var imgThumbnail: ImageView
+    private lateinit var modePhoto: TextView
+    private lateinit var modeVideo: TextView
+    private lateinit var zoomSeekBar: SeekBar
+    private lateinit var txtZoomValue: TextView
+    private lateinit var txtResInfo: TextView
+    private lateinit var txtHalMetadata: TextView
+
+    // Logic Managers
+    private lateinit var cameraEngine: CameraEngine
+    private lateinit var mediaRepo: MediaRepository
+    private val zoomController = ZoomController()
+    private val algoAdapter = AlgorithmAdapter()
+    
+    // State
+    private var currentCameraId = "0"
+    private var currentMode = CameraMode.PHOTO
+    private var isRecording = false
+    private var mediaRecorder: MediaRecorder? = null
+    private var videoFile: File? = null
+    
+    private var backgroundThread: HandlerThread? = null
+    private var backgroundHandler: Handler? = null
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContentView(R.layout.activity_main)
+
+        mediaRepo = MediaRepository(this)
+        initViews()
+        initEngine()
+        setupListeners()
+        algoAdapter.init()
+
+        if (!allPermissionsGranted()) {
+            ActivityCompat.requestPermissions(this, arrayOf(
+                Manifest.permission.CAMERA, 
+                Manifest.permission.RECORD_AUDIO, 
+                Manifest.permission.READ_EXTERNAL_STORAGE,
+                Manifest.permission.WRITE_EXTERNAL_STORAGE
+            ), 101)
+        }
+    }
+
+    private fun initViews() {
+        textureView = findViewById(R.id.texture)
+        btnShutter = findViewById(R.id.btn_shutter)
+        imgThumbnail = findViewById(R.id.img_thumbnail)
+        modePhoto = findViewById(R.id.mode_photo)
+        modeVideo = findViewById(R.id.mode_video)
+        zoomSeekBar = findViewById(R.id.zoom_seekbar)
+        txtZoomValue = findViewById(R.id.txt_zoom_value)
+        txtResInfo = findViewById(R.id.txt_resolution_info)
+        txtHalMetadata = findViewById(R.id.txt_hal_metadata)
+    }
+
+    private fun initEngine() {
+        startBackgroundThread()
+        cameraEngine = CameraEngine(this, backgroundHandler!!)
+        cameraEngine.setListener(this)
+        
+        cameraEngine.metadataProcessor.setListener(object : MetadataProcessor.MetadataListener {
+            override fun onMetadataAvailable(result: TotalCaptureResult) {
+                val iso = result.get(CaptureResult.SENSOR_SENSITIVITY)
+                val shutter = result.get(CaptureResult.SENSOR_EXPOSURE_TIME)
+                val activeId = result.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID) ?: "-"
+                runOnUiThread {
+                    txtHalMetadata.text = "ISO $iso, Shutter ${shutter?.div(1000000)}ms, ID: $activeId"
+                }
+            }
+        })
+    }
+
+    private fun setupListeners() {
+        findViewById<ImageButton>(R.id.btn_settings).setOnClickListener {
+            startActivity(Intent(this, SettingsActivity::class.java))
+        }
+
+        findViewById<ImageButton>(R.id.btn_switch).setOnClickListener {
+            currentCameraId = when (currentCameraId) {
+                "0" -> "1"
+                "1" -> "2"
+                "2" -> "3"
+                "3" -> "4"
+                else -> "0"
+            }
+            closeAndReopen()
+        }
+
+        findViewById<ImageButton>(R.id.btn_switch).setOnLongClickListener {
+            currentCameraId = "4"
+            closeAndReopen()
+            true
+        }
+
+        modePhoto.setOnClickListener { switchMode(CameraMode.PHOTO) }
+        modeVideo.setOnClickListener { switchMode(CameraMode.VIDEO) }
+
+        btnShutter.setOnClickListener {
+            if (currentMode == CameraMode.PHOTO) takePicture() else toggleRecording()
+        }
+
+        imgThumbnail.setOnClickListener {
+            val intent = Intent(Intent.ACTION_VIEW).apply { 
+                type = "image/*"
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK 
+            }
+            try { startActivity(intent) } catch (e: Exception) {}
+        }
+
+        setupZoomControls()
+    }
+
+    private fun switchMode(mode: CameraMode) {
+        if (currentMode == mode) return
+        currentMode = mode
+        modePhoto.setTextColor(if (mode == CameraMode.PHOTO) 0xFFFFCC00.toInt() else 0xFFFFFFFF.toInt())
+        modeVideo.setTextColor(if (mode == CameraMode.VIDEO) 0xFFFFCC00.toInt() else 0xFFFFFFFF.toInt())
+        if (mode == CameraMode.VIDEO) prepareMediaRecorder()
+        closeAndReopen()
+    }
+
+    private fun takePicture() {
+        val captureSurface = cameraEngine.streamManager.setupImageReader(backgroundHandler!!) { reader ->
+            val image = reader.acquireLatestImage() ?: return@setupImageReader
+            val bytes = ImageUtils.imageToByteArray(image)
+            image.close()
+            
+            mediaRepo.saveImage(bytes) { bitmap ->
+                runOnUiThread { imgThumbnail.setImageBitmap(bitmap) }
+            }
+        }
+        cameraEngine.takePicture(captureSurface)
+    }
+
+    private fun toggleRecording() {
+        if (isRecording) stopRecording() else startRecording()
+    }
+
+    private fun prepareMediaRecorder() {
+        val videoSize = cameraEngine.streamManager.getVideoSize() ?: return
+        videoFile = File(getExternalFilesDir(Environment.DIRECTORY_MOVIES), "VID_${System.currentTimeMillis()}.mp4")
+        mediaRecorder?.release()
+        mediaRecorder = (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) MediaRecorder(this) else MediaRecorder()).apply {
+            setAudioSource(MediaRecorder.AudioSource.MIC)
+            setVideoSource(MediaRecorder.VideoSource.SURFACE)
+            setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+            setOutputFile(videoFile!!.absolutePath)
+            setVideoEncodingBitRate(10000000)
+            setVideoFrameRate(30)
+            setVideoSize(videoSize.width, videoSize.height)
+            setVideoEncoder(MediaRecorder.VideoEncoder.H264)
+            setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+            prepare()
+        }
+    }
+
+    private fun startRecording() {
+        try {
+            mediaRecorder?.start()
+            isRecording = true
+            btnShutter.setColorFilter(android.graphics.Color.RED)
+        } catch (e: Exception) { Log.e("MainActivity", "Record start failed", e) }
+    }
+
+    private fun stopRecording() {
+        isRecording = false
+        btnShutter.clearColorFilter()
+        try {
+            mediaRecorder?.stop()
+            mediaRecorder?.reset()
+            videoFile?.let { file ->
+                mediaRepo.saveVideo(file) { bitmap ->
+                    runOnUiThread { bitmap?.let { imgThumbnail.setImageBitmap(it) } }
+                }
+            }
+            prepareMediaRecorder()
+        } catch (e: Exception) { Log.e("MainActivity", "Record stop failed", e) }
+    }
+
+    private fun setupZoomControls() {
+        zoomSeekBar.max = 1000
+        zoomSeekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(p0: SeekBar?, progress: Int, fromUser: Boolean) {
+                if (fromUser) setZoom(ZoomController.MIN_ZOOM + (progress / 1000.0f) * (ZoomController.MAX_ZOOM - ZoomController.MIN_ZOOM))
+            }
+            override fun onStartTrackingTouch(p0: SeekBar?) {}
+            override fun onStopTrackingTouch(p0: SeekBar?) {}
+        })
+        textureView.setOnTouchListener { _, event -> scaleGestureDetector.onTouchEvent(event); true }
+    }
+
+    private val scaleGestureDetector by lazy {
+        ScaleGestureDetector(this, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+            override fun onScale(d: ScaleGestureDetector): Boolean {
+                setZoom(zoomController.getGlobalZoom() * d.scaleFactor)
+                updateZoomSeekBar()
+                return true
+            }
+        })
+    }
+
+    private fun setZoom(zoom: Float) {
+        val targetId = zoomController.getTargetCameraId(zoom, currentCameraId)
+        if (targetId != currentCameraId) {
+            currentCameraId = targetId
+            closeAndReopen()
+        } else {
+            cameraEngine.setZoom(zoom, currentCameraId)
+        }
+        txtZoomValue.text = String.format("%.1fx", zoom)
+    }
+
+    private fun updateZoomSeekBar() {
+        zoomSeekBar.progress = (((zoomController.getGlobalZoom() - ZoomController.MIN_ZOOM) / (ZoomController.MAX_ZOOM - ZoomController.MIN_ZOOM)) * 1000).toInt()
+    }
+
+    private fun closeAndReopen() {
+        cameraEngine.closeCamera()
+        if (textureView.isAvailable) cameraEngine.openCamera(currentCameraId)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (textureView.isAvailable) cameraEngine.openCamera(currentCameraId)
+        else textureView.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+            override fun onSurfaceTextureAvailable(s: SurfaceTexture, w: Int, h: Int) { cameraEngine.openCamera(currentCameraId) }
+            override fun onSurfaceTextureSizeChanged(s: SurfaceTexture, w: Int, h: Int) {}
+            override fun onSurfaceTextureDestroyed(s: SurfaceTexture) = true
+            override fun onSurfaceTextureUpdated(s: SurfaceTexture) {}
+        }
+    }
+
+    override fun onPause() {
+        if (isRecording) stopRecording()
+        cameraEngine.closeCamera()
+        super.onPause()
+    }
+
+    override fun onCameraOpened(characteristics: CameraCharacteristics) {
+        zoomController.updateCamera(characteristics)
+        val previewSize = cameraEngine.streamManager.getPreviewSize() ?: return
+        runOnUiThread { textureView.setAspectRatio(previewSize.height, previewSize.width) }
+        val surface = Surface(textureView.surfaceTexture)
+        
+        if (currentMode == CameraMode.PHOTO) {
+            val captureSurface = cameraEngine.streamManager.setupImageReader(backgroundHandler!!) { } 
+            cameraEngine.startPreview(surface, listOf(captureSurface), isVideo = false)
+        } else {
+            if (mediaRecorder == null) prepareMediaRecorder()
+            mediaRecorder?.surface?.let { cameraEngine.startPreview(surface, listOf(it), isVideo = true) }
+        }
+    }
+
+    override fun onCameraClosed() {}
+    override fun onError(error: Int) {}
+
+    private fun startBackgroundThread() {
+        backgroundThread = HandlerThread("CameraBackground").also { it.start() }
+        backgroundHandler = Handler(backgroundThread!!.looper)
+    }
+
+    private fun stopBackgroundThread() {
+        backgroundThread?.quitSafely()
+        backgroundThread = null
+        backgroundHandler = null
+    }
+
+    private fun allPermissionsGranted() = ActivityCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+}

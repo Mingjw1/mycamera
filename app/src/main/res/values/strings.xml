@@ -1,0 +1,15 @@
+<resources>
+    <string name="app_name">My Camera</string>
+    <string-array name="video_resolutions">
+        <item>4K (3840x2160)</item>
+        <item>FHD (1920x1080)</item>
+    </string-array>
+    <string-array name="video_fps">
+        <item>30 FPS</item>
+        <item>60 FPS</item>
+    </string-array>
+    <string-array name="photo_ratios">
+        <item>4:3</item>
+        <item>16:9</item>
+    </string-array>
+</resources>
