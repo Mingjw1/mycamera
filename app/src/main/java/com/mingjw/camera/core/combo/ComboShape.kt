@@ -1,0 +1,39 @@
+package com.mingjw.camera.core.combo
+
+import android.graphics.ImageFormat
+
+enum class CatalogSource { MANDATORY, TEN_BIT, PREVIEW_STABILIZATION }
+
+/** One position inside a combination shape: format plus every size the HAL listed for it. */
+data class ShapeStream(val format: Int, val sizes: List<Dim>, val is10BitCapable: Boolean)
+
+data class ComboShape(val signature: String, val streams: List<ShapeStream>, val sources: Set<CatalogSource>) {
+    fun label(): String {
+        val tags = buildList {
+            if (CatalogSource.TEN_BIT in sources) add("[10-bit]")
+            if (CatalogSource.PREVIEW_STABILIZATION in sources) add("[EIS]")
+        }
+        return if (tags.isEmpty()) signature else "$signature  ${tags.joinToString(" ")}"
+    }
+}
+
+/** A single MandatoryStreamCombination flattened into pure data. */
+data class RawCombo(val streams: List<ShapeStream>, val hasInput: Boolean, val source: CatalogSource)
+
+object ComboCatalogMerge {
+    fun signatureOf(formats: List<Int>) = formats.joinToString("+") { Formats.token(it) }
+
+    fun merge(raw: List<RawCombo>): List<ComboShape> {
+        val usable = raw.filter { !it.hasInput && it.streams.isNotEmpty() && it.streams[0].format == ImageFormat.PRIVATE }
+        val groups = usable.groupBy { signatureOf(it.streams.map { s -> s.format }) }
+        return groups.map { (signature, combos) ->
+            val positions = combos[0].streams.indices.map { i ->
+                val format = combos[0].streams[i].format
+                val sizes = combos.flatMap { it.streams[i].sizes }.distinct().sortedByDescending { it.area }
+                val tenBit = combos.any { it.streams[i].is10BitCapable }
+                ShapeStream(format, sizes, tenBit)
+            }
+            ComboShape(signature, positions, combos.map { it.source }.toSet())
+        }.sortedWith(compareBy({ it.streams.size }, { it.signature }))
+    }
+}
