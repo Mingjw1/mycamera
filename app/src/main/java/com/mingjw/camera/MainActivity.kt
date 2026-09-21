@@ -137,12 +137,13 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
         )
 
         cameraEngine.metadataProcessor.setListener(object : MetadataProcessor.MetadataListener {
-            override fun onMetadataAvailable(result: TotalCaptureResult) {
+            override fun onMetadataAvailable(result: TotalCaptureResult, fps: Double?) {
                 val iso = result.get(CaptureResult.SENSOR_SENSITIVITY)
                 val shutter = result.get(CaptureResult.SENSOR_EXPOSURE_TIME)
                 val activeId = result.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID) ?: "-"
+                val fpsText = if (fps == null) "--" else String.format("%.2f", fps)
                 runOnUiThread {
-                    txtHalMetadata.text = "ISO $iso, Shutter ${shutter?.div(1000000)}ms, ID: $activeId"
+                    txtHalMetadata.text = "ISO $iso, Shutter ${shutter?.div(1000000)}ms, ID: $activeId, ${fpsText} fps"
                 }
             }
         })
