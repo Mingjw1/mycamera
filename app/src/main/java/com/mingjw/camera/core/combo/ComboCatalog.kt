@@ -1,0 +1,76 @@
+package com.mingjw.camera.core.combo
+
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
+import android.hardware.camera2.CameraMetadata
+import android.hardware.camera2.params.DynamicRangeProfiles
+import android.hardware.camera2.params.MandatoryStreamCombination
+import android.util.Log
+import android.util.Range
+import android.util.Size
+
+fun Size.toDim() = Dim(width, height)
+fun Dim.toSize() = Size(width, height)
+fun Range<Int>.toFpsRange() = FpsRange(lower, upper)
+fun FpsRange.toRange(): Range<Int> = Range(lower, upper)
+
+/** Everything the selector UI may offer for one camera, all read from the HAL. */
+data class Catalog(
+    val shapes: List<ComboShape>,
+    val fpsRanges: List<FpsRange>,
+    val dynamicRangeProfiles: List<Long>,
+    val stabilizationModes: List<Int>,
+    val streamUseCases: List<Long>,
+    val deviceSetupSupported: Boolean
+)
+
+object ComboCatalog {
+    private const val TAG = "ComboCatalog"
+
+    fun query(cameraManager: CameraManager, cameraId: String): Catalog {
+        val chars = cameraManager.getCameraCharacteristics(cameraId)
+
+        val raw = mutableListOf<RawCombo>()
+        raw += flatten(chars.get(CameraCharacteristics.SCALER_MANDATORY_STREAM_COMBINATIONS), CatalogSource.MANDATORY)
+        raw += flatten(chars.get(CameraCharacteristics.SCALER_MANDATORY_TEN_BIT_OUTPUT_STREAM_COMBINATIONS), CatalogSource.TEN_BIT)
+        raw += flatten(chars.get(CameraCharacteristics.SCALER_MANDATORY_PREVIEW_STABILIZATION_OUTPUT_STREAM_COMBINATIONS), CatalogSource.PREVIEW_STABILIZATION)
+        val shapes = ComboCatalogMerge.merge(raw)
+        Log.d(TAG, "camera $cameraId: ${raw.size} mandatory combos → ${shapes.size} shapes: ${shapes.map { it.signature }}")
+
+        // ITS lists 30/60-capped ranges first (_FPS_30_60); keep that order, then everything else by upper bound.
+        val fpsRanges = (chars.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES) ?: emptyArray())
+            .map { it.toFpsRange() }
+            .sortedWith(compareBy({ if (it.upper == 30 || it.upper == 60) 0 else 1 }, { it.upper }, { it.lower }))
+
+        val profiles = mutableListOf(DynamicRangeProfiles.STANDARD)
+        chars.get(CameraCharacteristics.REQUEST_AVAILABLE_DYNAMIC_RANGE_PROFILES)?.supportedProfiles
+            ?.filter { it != DynamicRangeProfiles.STANDARD }?.sorted()?.let { profiles += it }
+
+        val stab = mutableListOf(CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF)
+        chars.get(CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES)
+            ?.filter { it != CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF }?.sorted()?.let { stab += it }
+
+        val useCases = chars.get(CameraCharacteristics.SCALER_AVAILABLE_STREAM_USE_CASES)?.toList()
+            ?.ifEmpty { null } ?: listOf(Formats.STREAM_USE_CASE_DEFAULT)
+
+        val setupSupported = try {
+            cameraManager.isCameraDeviceSetupSupported(cameraId)
+        } catch (e: Exception) {
+            Log.w(TAG, "isCameraDeviceSetupSupported failed", e); false
+        }
+
+        return Catalog(shapes, fpsRanges, profiles, stab, useCases, setupSupported)
+    }
+
+    private fun flatten(combos: Array<MandatoryStreamCombination>?, source: CatalogSource): List<RawCombo> =
+        combos.orEmpty().map { combo ->
+            val infos = combo.streamsInformation
+            RawCombo(
+                streams = infos.map { info ->
+                    ShapeStream(info.format, info.availableSizes.map { it.toDim() }, info.is10BitCapable)
+                },
+                hasInput = combo.isReprocessable || infos.any { it.isInput },
+                source = source
+            )
+        }
+}
