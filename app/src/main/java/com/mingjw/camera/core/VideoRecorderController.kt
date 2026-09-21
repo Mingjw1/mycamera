@@ -3,6 +3,7 @@ package com.mingjw.camera.core
 import android.Manifest
 import android.app.Activity
 import android.content.pm.PackageManager
+import android.media.MediaCodecInfo
 import android.media.MediaRecorder
 import android.os.Build
 import android.os.Environment
@@ -33,30 +34,60 @@ class VideoRecorderController(
         }
     }
 
-    fun prepareMediaRecorder(videoSize: Size?) {
-        if (videoSize == null) return
+    /**
+     * Prepares a recorder for [videoSize] at [fps]. Returns false (after a Toast) if the encoder
+     * refuses the configuration, e.g. HEVC Main10 unavailable when [hlg10] is requested.
+     */
+    fun prepareMediaRecorder(videoSize: Size?, fps: Int = 30, hlg10: Boolean = false): Boolean {
+        if (videoSize == null) return false
         val hasAudioPermission = ActivityCompat.checkSelfPermission(activity, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         if (!hasAudioPermission) {
             ActivityCompat.requestPermissions(activity, arrayOf(Manifest.permission.RECORD_AUDIO), 102)
             Toast.makeText(activity, "RECORD_AUDIO permission is required for video recording.", Toast.LENGTH_LONG).show()
-            return
+            return false
         }
 
         videoFile = File(activity.getExternalFilesDir(Environment.DIRECTORY_MOVIES), "VID_${System.currentTimeMillis()}.mp4")
         mediaRecorder?.release()
-        
-        @Suppress("DEPRECATION")
-        mediaRecorder = (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) MediaRecorder(activity) else MediaRecorder()).apply {
-            setAudioSource(MediaRecorder.AudioSource.MIC)
-            setVideoSource(MediaRecorder.VideoSource.SURFACE)
-            setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
-            setOutputFile(videoFile!!.absolutePath)
-            setVideoEncodingBitRate(10000000)
-            setVideoFrameRate(30)
-            setVideoSize(videoSize.width, videoSize.height)
-            setVideoEncoder(MediaRecorder.VideoEncoder.H264)
-            setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-            prepare()
+        mediaRecorder = null
+
+        return try {
+            @Suppress("DEPRECATION")
+            mediaRecorder = (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) MediaRecorder(activity) else MediaRecorder()).apply {
+                setAudioSource(MediaRecorder.AudioSource.MIC)
+                setVideoSource(MediaRecorder.VideoSource.SURFACE)
+                setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+                setOutputFile(videoFile!!.absolutePath)
+                setVideoEncodingBitRate(bitRateFor(videoSize.width, videoSize.height, fps))
+                setVideoFrameRate(fps)
+                setVideoSize(videoSize.width, videoSize.height)
+                if (hlg10) {
+                    setVideoEncoder(MediaRecorder.VideoEncoder.HEVC)
+                    setVideoEncodingProfileLevel(
+                        MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10,
+                        MediaCodecInfo.CodecProfileLevel.HEVCMainTierLevel51
+                    )
+                } else {
+                    setVideoEncoder(MediaRecorder.VideoEncoder.H264)
+                }
+                setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+                prepare()
+            }
+            true
+        } catch (e: Exception) {
+            Log.e("VideoRecorderController", "MediaRecorder prepare failed (${videoSize.width}x${videoSize.height}@$fps hlg10=$hlg10)", e)
+            Toast.makeText(activity, "Recorder prepare failed: ${e.message}", Toast.LENGTH_LONG).show()
+            mediaRecorder?.release()
+            mediaRecorder = null
+            false
+        }
+    }
+
+    companion object {
+        /** width*height*fps*0.1 clamped to [4 Mbps, 100 Mbps]. */
+        fun bitRateFor(width: Int, height: Int, fps: Int): Int {
+            val raw = width.toLong() * height.toLong() * fps.toLong() / 10L
+            return raw.coerceIn(4_000_000L, 100_000_000L).toInt()
         }
     }
 

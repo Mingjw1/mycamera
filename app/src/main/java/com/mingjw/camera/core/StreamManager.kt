@@ -2,6 +2,7 @@ package com.mingjw.camera.core
 
 import android.content.Context
 import android.graphics.ImageFormat
+import android.graphics.SurfaceTexture
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.params.StreamConfigurationMap
 import android.media.ImageReader
@@ -9,6 +10,7 @@ import android.media.MediaRecorder
 import android.os.Handler
 import android.util.Size
 import android.view.Surface
+import com.mingjw.camera.core.combo.StreamRole
 import java.util.*
 
 class StreamManager(private val context: Context?) {
@@ -97,10 +99,53 @@ class StreamManager(private val context: Context?) {
 
     fun getCaptureSurface(): Surface? = currentSurface
 
+    // --- Feature-combination path: one reader per role, explicit size, released together ---
+
+    private val roleReaders = mutableMapOf<StreamRole, ImageReader>()
+    private val offscreenTextures = mutableListOf<SurfaceTexture>()
+    private val offscreenSurfaces = mutableListOf<Surface>()
+
+    /** Creates (or replaces) the ImageReader backing [role] at exactly [size]. */
+    fun setupRoleImageReader(
+        role: StreamRole,
+        handler: Handler,
+        format: Int,
+        size: Size,
+        listener: ImageReader.OnImageAvailableListener
+    ): Surface {
+        roleReaders.remove(role)?.close()
+        val reader = ImageReader.newInstance(size.width, size.height, format, 3)
+        reader.setOnImageAvailableListener(listener, handler)
+        roleReaders[role] = reader
+        return reader.surface
+    }
+
+    fun getRoleSurface(role: StreamRole): Surface? = roleReaders[role]?.surface
+
+    /** Swap the listener without recreating the reader (the session keeps its Surface). */
+    fun setRoleImageListener(role: StreamRole, handler: Handler, listener: ImageReader.OnImageAvailableListener) {
+        roleReaders[role]?.setOnImageAvailableListener(listener, handler)
+    }
+
+    /** A SurfaceTexture nobody draws; used for extra PREVIEW streams and as a fallback VIDEO target. */
+    fun createOffscreenSurface(size: Size): Surface {
+        val texture = SurfaceTexture(false).apply { setDefaultBufferSize(size.width, size.height) }
+        val surface = Surface(texture)
+        offscreenTextures += texture
+        offscreenSurfaces += surface
+        return surface
+    }
+
     fun release() {
         imageReader?.close()
         imageReader = null
         mediaRecorder?.release()
         mediaRecorder = null
+        roleReaders.values.forEach { it.close() }
+        roleReaders.clear()
+        offscreenSurfaces.forEach { it.release() }
+        offscreenSurfaces.clear()
+        offscreenTextures.forEach { it.release() }
+        offscreenTextures.clear()
     }
 }
