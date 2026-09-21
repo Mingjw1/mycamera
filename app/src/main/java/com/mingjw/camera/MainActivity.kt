@@ -6,10 +6,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.SurfaceTexture
 import android.hardware.camera2.*
-import android.media.MediaRecorder
-import android.os.Build
 import android.os.Bundle
-import android.os.Environment
 import android.os.Handler
 import android.os.HandlerThread
 import android.util.Log
@@ -26,7 +23,6 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import com.mingjw.camera.core.*
 import com.mingjw.camera.algo.AlgorithmAdapter
-import java.io.File
 
 enum class CameraMode { PHOTO, VIDEO }
 
@@ -43,25 +39,18 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
     private lateinit var txtResInfo: TextView
     private lateinit var txtHalMetadata: TextView
 
-    // Logic Managers
+    // Decoupled Logic Managers
     private lateinit var cameraEngine: CameraEngine
     private lateinit var mediaRepo: MediaRepository
+    private lateinit var recorderController: VideoRecorderController
+    private lateinit var streamConfigurator: StreamConfigurator
+    private val launchManager = LaunchOverrideManager()
     private val zoomController = ZoomController()
     private val algoAdapter = AlgorithmAdapter()
     
     // State
     private var currentCameraId = "0"
     private var currentMode = CameraMode.PHOTO
-    private var isRecording = false
-    private var mediaRecorder: MediaRecorder? = null
-    private var videoFile: File? = null
-    
-    private var overridePreviewSize: Size? = null
-    private var overrideCaptureSize: Size? = null
-    private var overrideEisMode = CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF
-    private var overrideHdrProfile = 1L // DynamicRangeProfiles.STANDARD
-    private var overrideStreamCombo = 0
-    private var overrideSyncSwitch = false
     private var pendingCameraId: String? = null
     
     private var backgroundThread: HandlerThread? = null
@@ -71,7 +60,8 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
-        readIntentParams()
+        launchManager.readFromIntent(intent)
+        currentCameraId = launchManager.cameraId
 
         mediaRepo = MediaRepository(this)
         initViews()
@@ -89,32 +79,6 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
         }
     }
 
-    private fun readIntentParams() {
-        val intentCameraId = intent.getStringExtra("camera_id")
-        Log.d("MainActivity", "readIntentParams: intentCameraId = $intentCameraId")
-        if (intentCameraId != null) {
-            currentCameraId = intentCameraId
-            val pWidth = intent.getIntExtra("preview_width", -1)
-            val pHeight = intent.getIntExtra("preview_height", -1)
-            val cWidth = intent.getIntExtra("capture_width", -1)
-            val cHeight = intent.getIntExtra("capture_height", -1)
-            
-            overrideEisMode = intent.getIntExtra("eis_mode", CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF)
-            overrideHdrProfile = intent.getLongExtra("hdr_profile", 1L)
-            overrideStreamCombo = intent.getIntExtra("stream_combo", 0)
-            overrideSyncSwitch = intent.getBooleanExtra("sync_switch", false)
-
-            Log.d("MainActivity", "readIntentParams: parsed pSize=${pWidth}x${pHeight}, cSize=${cWidth}x${cHeight}, eis=$overrideEisMode, hdr=$overrideHdrProfile, combo=$overrideStreamCombo, sync=$overrideSyncSwitch")
-
-            if (pWidth > 0 && pHeight > 0) {
-                overridePreviewSize = Size(pWidth, pHeight)
-            }
-            if (cWidth > 0 && cHeight > 0) {
-                overrideCaptureSize = Size(cWidth, cHeight)
-            }
-        }
-    }
-
     private fun initViews() {
         textureView = findViewById(R.id.texture)
         btnShutter = findViewById(R.id.btn_shutter)
@@ -127,11 +91,51 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
         txtHalMetadata = findViewById(R.id.txt_hal_metadata)
     }
 
+    private lateinit var vtsSessionTester: VtsSessionStressTester
+
     private fun initEngine() {
         startBackgroundThread()
         cameraEngine = CameraEngine(this, backgroundHandler!!)
         cameraEngine.setListener(this)
         
+        recorderController = VideoRecorderController(
+            activity = this,
+            mediaRepo = mediaRepo,
+            onRecordingStateChanged = { recording ->
+                updateShutterButton(recording)
+            },
+            onVideoSaved = {
+                // Prepare next session
+                recorderController.prepareMediaRecorder(cameraEngine.streamManager.getVideoSize())
+            }
+        )
+
+        streamConfigurator = StreamConfigurator(
+            cameraEngine = cameraEngine,
+            backgroundHandler = backgroundHandler!!,
+            onSingleStreamConfigured = { resInfo ->
+                runOnUiThread {
+                    txtResInfo.text = resInfo
+                }
+            },
+            onSingleStreamFrame = {
+                // Optional: handle visual indicators for single stream frame reception
+            }
+        )
+
+        vtsSessionTester = VtsSessionStressTester(
+            cameraEngine = cameraEngine,
+            backgroundHandler = backgroundHandler!!,
+            onTestFinished = { passed, total, report ->
+                runOnUiThread {
+                    txtResInfo.text = "VTS Done! PASS: $passed/$total"
+                    Toast.makeText(this@MainActivity, "VTS Suite Finished! Passed: $passed/$total", Toast.LENGTH_LONG).show()
+                }
+                Log.d("MainActivity", "=== VTS COMPLETED REPORT ===")
+                report.forEach { Log.d("MainActivity", "[vts_rep] $it") }
+            }
+        )
+
         cameraEngine.metadataProcessor.setListener(object : MetadataProcessor.MetadataListener {
             override fun onMetadataAvailable(result: TotalCaptureResult) {
                 val iso = result.get(CaptureResult.SENSOR_SENSITIVITY)
@@ -160,24 +164,15 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
                     "1" // Switch to Primary Front
                 }
             } catch (e: Exception) {
-                // Fallback to basic toggle if characteristics query fails
                 if (currentCameraId == "0") "1" else "0"
             }
-            // Clear custom overrides when switching front/back to prevent resolution mismatches
-            overridePreviewSize = null
-            overrideCaptureSize = null
-            overrideEisMode = CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF
-            overrideHdrProfile = 1L // STANDARD
+            launchManager.clearOverrides()
             closeAndReopen()
         }
 
         findViewById<ImageButton>(R.id.btn_switch).setOnLongClickListener {
             currentCameraId = "4"
-            // Clear overrides on long press switcher
-            overridePreviewSize = null
-            overrideCaptureSize = null
-            overrideEisMode = CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF
-            overrideHdrProfile = 1L // STANDARD
+            launchManager.clearOverrides()
             closeAndReopen()
             true
         }
@@ -186,7 +181,7 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
         modeVideo.setOnClickListener { switchMode(CameraMode.VIDEO) }
 
         btnShutter.setOnClickListener {
-            if (currentMode == CameraMode.PHOTO) takePicture() else toggleRecording()
+            if (currentMode == CameraMode.PHOTO) takePicture() else recorderController.toggleRecording()
         }
 
         imgThumbnail.setOnClickListener {
@@ -205,14 +200,11 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
         val innerCircle = drawables.getDrawable(1)
         if (currentMode == CameraMode.VIDEO) {
             if (recording) {
-                // Recording state: Tint inner circle to darker red
                 innerCircle?.setTint(0xFFFF3300.toInt())
             } else {
-                // Video Mode Ready state: Tint inner circle to bright recording red
                 innerCircle?.setTint(0xFFFF0000.toInt())
             }
         } else {
-            // Photo Mode: Clear any tint and restore to clean white
             innerCircle?.setTintList(null)
         }
     }
@@ -223,7 +215,7 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
         modePhoto.setTextColor(if (mode == CameraMode.PHOTO) 0xFFFFCC00.toInt() else 0xFFFFFFFF.toInt())
         modeVideo.setTextColor(if (mode == CameraMode.VIDEO) 0xFFFFCC00.toInt() else 0xFFFFFFFF.toInt())
         updateShutterButton(recording = false)
-        if (mode == CameraMode.VIDEO) prepareMediaRecorder()
+        if (mode == CameraMode.VIDEO) recorderController.prepareMediaRecorder(cameraEngine.streamManager.getVideoSize())
         closeAndReopen()
     }
 
@@ -238,63 +230,6 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
             }
         }
         cameraEngine.takePicture(captureSurface)
-    }
-
-    private fun toggleRecording() {
-        if (isRecording) stopRecording() else startRecording()
-    }
-
-    private fun prepareMediaRecorder() {
-        val hasAudioPermission = ActivityCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-        if (!hasAudioPermission) {
-            ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.RECORD_AUDIO), 102)
-            Toast.makeText(this, "RECORD_AUDIO permission is required for video recording.", Toast.LENGTH_LONG).show()
-            // Reset UI back to photo mode to prevent mismatched state
-            currentMode = CameraMode.PHOTO
-            modePhoto.setTextColor(0xFFFFCC00.toInt())
-            modeVideo.setTextColor(0xFFFFFFFF.toInt())
-            updateShutterButton(recording = false)
-            return
-        }
-
-        val videoSize = cameraEngine.streamManager.getVideoSize() ?: return
-        videoFile = File(getExternalFilesDir(Environment.DIRECTORY_MOVIES), "VID_${System.currentTimeMillis()}.mp4")
-        mediaRecorder?.release()
-        mediaRecorder = (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) MediaRecorder(this) else MediaRecorder()).apply {
-            setAudioSource(MediaRecorder.AudioSource.MIC)
-            setVideoSource(MediaRecorder.VideoSource.SURFACE)
-            setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
-            setOutputFile(videoFile!!.absolutePath)
-            setVideoEncodingBitRate(10000000)
-            setVideoFrameRate(30)
-            setVideoSize(videoSize.width, videoSize.height)
-            setVideoEncoder(MediaRecorder.VideoEncoder.H264)
-            setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-            prepare()
-        }
-    }
-
-    private fun startRecording() {
-        try {
-            mediaRecorder?.start()
-            isRecording = true
-            updateShutterButton(recording = true)
-        } catch (e: Exception) { Log.e("MainActivity", "Record start failed", e) }
-    }
-
-    private fun stopRecording() {
-        isRecording = false
-        updateShutterButton(recording = false)
-        try {
-            mediaRecorder?.stop()
-            mediaRecorder?.reset()
-            videoFile?.let { file ->
-                mediaRepo.saveVideo(file) { bitmap ->
-                    runOnUiThread { bitmap?.let { imgThumbnail.setImageBitmap(it) } }
-                }
-            }
-            prepareMediaRecorder()
-        } catch (e: Exception) { Log.e("MainActivity", "Record stop failed", e) }
     }
 
     private fun setupZoomControls() {
@@ -329,15 +264,13 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
     }
 
     private fun closeAndReopen() {
-        if (overrideSyncSwitch) {
-            // Synchronous switch: Wait for old camera to completely close (onClosed) before opening next
+        if (launchManager.syncSwitch) {
             pendingCameraId = currentCameraId
             cameraEngine.closeCamera()
         } else {
-            // Asynchronous race: Close current camera and open the next one immediately
             cameraEngine.closeCamera()
             if (textureView.isAvailable) {
-                cameraEngine.openCamera(currentCameraId, overridePreviewSize, overrideCaptureSize, overrideEisMode, overrideHdrProfile)
+                cameraEngine.openCamera(currentCameraId, launchManager.previewSize, launchManager.captureSize, launchManager.eisMode, launchManager.hdrProfile)
             }
         }
     }
@@ -346,37 +279,60 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
         super.onNewIntent(intent)
         Log.d("MainActivity", "onNewIntent: Received new intent with action = ${intent.action}")
         setIntent(intent)
-        readIntentParams()
+        launchManager.readFromIntent(intent)
+        currentCameraId = launchManager.cameraId
         closeAndReopen()
     }
 
     override fun onResume() {
         super.onResume()
-        if (textureView.isAvailable) cameraEngine.openCamera(currentCameraId, overridePreviewSize, overrideCaptureSize, overrideEisMode, overrideHdrProfile)
-        else textureView.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
-            override fun onSurfaceTextureAvailable(s: SurfaceTexture, w: Int, h: Int) { cameraEngine.openCamera(currentCameraId, overridePreviewSize, overrideCaptureSize, overrideEisMode, overrideHdrProfile) }
-            override fun onSurfaceTextureSizeChanged(s: SurfaceTexture, w: Int, h: Int) {}
-            override fun onSurfaceTextureDestroyed(s: SurfaceTexture) = true
-            override fun onSurfaceTextureUpdated(s: SurfaceTexture) {}
+        if (textureView.isAvailable) {
+            cameraEngine.openCamera(currentCameraId, launchManager.previewSize, launchManager.captureSize, launchManager.eisMode, launchManager.hdrProfile)
+        } else {
+            textureView.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                override fun onSurfaceTextureAvailable(s: SurfaceTexture, w: Int, h: Int) {
+                    cameraEngine.openCamera(currentCameraId, launchManager.previewSize, launchManager.captureSize, launchManager.eisMode, launchManager.hdrProfile)
+                }
+                override fun onSurfaceTextureSizeChanged(s: SurfaceTexture, w: Int, h: Int) {}
+                override fun onSurfaceTextureDestroyed(s: SurfaceTexture) = true
+                override fun onSurfaceTextureUpdated(s: SurfaceTexture) {}
+            }
         }
     }
 
     override fun onPause() {
-        if (isRecording) stopRecording()
+        if (recorderController.isRecording) recorderController.toggleRecording()
         cameraEngine.closeCamera()
         super.onPause()
     }
 
     override fun onCameraOpened(characteristics: CameraCharacteristics) {
         zoomController.updateCamera(characteristics)
+
+        // 0. Intercept for Direct Single Open VTS Session Re-Configuration Stress Testing
+        if (launchManager.runVtsStress) {
+            Log.d("MainActivity", "onCameraOpened: Entering High-Speed VTS Session Stress Mode!")
+            vtsSessionTester.startVtsStress(characteristics, currentCameraId)
+            return
+        }
+
+        // 1. Intercept for Custom Single Stream (Bypass modes 5, 6, 7)
+        val isHandledByBypass = streamConfigurator.dispatchConfiguration(
+            characteristics = characteristics,
+            overrideStreamCombo = launchManager.streamCombo,
+            mediaRecorderSurface = recorderController.mediaRecorder?.surface
+        )
+        if (isHandledByBypass) {
+            Log.d("MainActivity", "onCameraOpened: Handled by custom single-stream configurator. Bypassing UI setup.")
+            return
+        }
+
+        // 2. Standard Preview UI-based configuration pipeline
         val previewSize = cameraEngine.streamManager.getPreviewSize() ?: return
         val captureSize = cameraEngine.streamManager.getCaptureSize()
         
         runOnUiThread { 
-            // Display exact preview and capture overrides in top control bar
             txtResInfo.text = "Pre: ${previewSize.width}x${previewSize.height} | Cap: ${captureSize?.width}x${captureSize?.height}"
-            
-            // Adapt to orientation to avoid stretching on Foldables & Normal Rotation
             val isLandscape = resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
             if (isLandscape) {
                 textureView.setAspectRatio(previewSize.width, previewSize.height)
@@ -386,61 +342,16 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
         }
         
         val texture = textureView.surfaceTexture ?: return
-        // CRITICAL FIX: Set the default buffer size to match the camera preview stream size
         texture.setDefaultBufferSize(previewSize.width, previewSize.height)
-        
         val surface = Surface(texture)
         
-        // ----------------------------------------------------------------------------------
-        // Dynamic Stream Combinations Selector for Advanced HAL timing & throughput testing
-        // ----------------------------------------------------------------------------------
-        when (overrideStreamCombo) {
-            1 -> {
-                // Combo A: Preview Only (SurfaceTexture)
-                Log.d("MainActivity", "Configuring Combo 1: Preview Only stream")
-                cameraEngine.startPreview(surface, emptyList(), isVideo = false)
-            }
-            2 -> {
-                // Combo B: Preview + Photo (SurfaceTexture + ImageReader JPEG)
-                Log.d("MainActivity", "Configuring Combo 2: Preview + JPEG streams")
-                val captureSurface = cameraEngine.streamManager.setupImageReader(backgroundHandler!!) { }
-                cameraEngine.startPreview(surface, listOf(captureSurface), isVideo = false)
-            }
-            3 -> {
-                // Combo C: Preview + Video (SurfaceTexture + MediaRecorder Surface)
-                Log.d("MainActivity", "Configuring Combo 3: Preview + Video Recording streams")
-                if (mediaRecorder == null) prepareMediaRecorder()
-                val recordingSurface = mediaRecorder?.surface
-                if (recordingSurface != null) {
-                    cameraEngine.startPreview(surface, listOf(recordingSurface), isVideo = true)
-                } else {
-                    cameraEngine.startPreview(surface, emptyList(), isVideo = false)
-                }
-            }
-            4 -> {
-                // Combo D: Preview + JPEG Photo + Video Surface (All three output streams)
-                Log.d("MainActivity", "Configuring Combo 4: Preview + JPEG + Video recording full stream combination")
-                val captureSurface = cameraEngine.streamManager.setupImageReader(backgroundHandler!!) { }
-                if (mediaRecorder == null) prepareMediaRecorder()
-                val recordingSurface = mediaRecorder?.surface
-                val outputSurfaces = mutableListOf<Surface>()
-                outputSurfaces.add(captureSurface)
-                if (recordingSurface != null) {
-                    outputSurfaces.add(recordingSurface)
-                }
-                cameraEngine.startPreview(surface, outputSurfaces, isVideo = true)
-            }
-            else -> {
-                // Fallback standard behavior based on current active UI tab
-                if (currentMode == CameraMode.PHOTO) {
-                    val captureSurface = cameraEngine.streamManager.setupImageReader(backgroundHandler!!) { } 
-                    cameraEngine.startPreview(surface, listOf(captureSurface), isVideo = false)
-                } else {
-                    if (mediaRecorder == null) prepareMediaRecorder()
-                    mediaRecorder?.surface?.let { cameraEngine.startPreview(surface, listOf(it), isVideo = true) }
-                }
-            }
-        }
+        // Let StreamConfigurator configure matching multi-stream targets (Combos 1, 2, 3, 4 or Tab Fallbacks)
+        streamConfigurator.configureStandardCombos(
+            overrideStreamCombo = launchManager.streamCombo,
+            previewSurface = surface,
+            isPhotoMode = (currentMode == CameraMode.PHOTO),
+            mediaRecorderSurface = recorderController.mediaRecorder?.surface
+        )
     }
 
     override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
@@ -462,15 +373,16 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
         runOnUiThread {
             Log.d("MainActivity", "onCameraClosed: HAL has completed device flush and close!")
             val pendingId = pendingCameraId
-            if (overrideSyncSwitch && pendingId != null) {
+            if (launchManager.syncSwitch && pendingId != null) {
                 pendingCameraId = null
                 Log.d("MainActivity", "onCameraClosed: Triggering delayed open for pending camera: $pendingId")
                 if (textureView.isAvailable) {
-                    cameraEngine.openCamera(pendingId, overridePreviewSize, overrideCaptureSize, overrideEisMode, overrideHdrProfile)
+                    cameraEngine.openCamera(pendingId, launchManager.previewSize, launchManager.captureSize, launchManager.eisMode, launchManager.hdrProfile)
                 }
             }
         }
     }
+
     override fun onError(error: Int) {
         val errorMsg = when (error) {
             CameraDevice.StateCallback.ERROR_CAMERA_IN_USE -> "ERROR_CAMERA_IN_USE (1)"
@@ -500,5 +412,11 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
         val cameraGranted = ActivityCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
         val audioGranted = ActivityCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         return cameraGranted && audioGranted
+    }
+
+    override fun onDestroy() {
+        recorderController.release()
+        stopBackgroundThread()
+        super.onDestroy()
     }
 }

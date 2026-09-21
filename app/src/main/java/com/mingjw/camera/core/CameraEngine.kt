@@ -152,6 +152,48 @@ class CameraEngine(private val context: Context, private val backgroundHandler: 
         }
     }
 
+    fun startPreviewDirectWithCallback(
+        previewSurface: Surface,
+        otherSurfaces: List<Surface> = emptyList(),
+        onConfigured: () -> Unit,
+        onConfigureFailed: () -> Unit
+    ) {
+        val camera = cameraDevice ?: return
+        try {
+            captureSession?.close() // Explicitly close active session first
+            captureSession = null
+
+            val builder = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
+            builder.addTarget(previewSurface)
+            otherSurfaces.forEach { builder.addTarget(it) }
+            previewRequestBuilder = builder
+
+            val sessionSurfaces = mutableListOf(previewSurface)
+            sessionSurfaces.addAll(otherSurfaces)
+
+            val stateCallback = object : CameraCaptureSession.StateCallback() {
+                override fun onConfigured(session: CameraCaptureSession) {
+                    captureSession = session
+                    try {
+                        session.setRepeatingRequest(builder.build(), captureCallback, backgroundHandler)
+                    } catch (e: Exception) {
+                        Log.e("CameraEngine", "Direct session setRepeatingRequest failed", e)
+                    }
+                    onConfigured()
+                }
+                override fun onConfigureFailed(session: CameraCaptureSession) {
+                    Log.e("CameraEngine", "Direct session configuration failed")
+                    onConfigureFailed()
+                }
+            }
+
+            camera.createCaptureSession(sessionSurfaces, stateCallback, backgroundHandler)
+        } catch (e: Exception) {
+            Log.e("CameraEngine", "Failed to start direct preview session", e)
+            onConfigureFailed()
+        }
+    }
+
     fun updateRepeatingRequest() {
         val session = captureSession ?: return
         val builder = previewRequestBuilder ?: return

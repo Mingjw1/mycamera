@@ -6,7 +6,7 @@ title Camera 5 & 6 Rapid Stress Test
 :: ADVANCED HAL TIMING CONFIGURATION
 :: -------------------------------------------------------------
 :: Delay in milliseconds between switches (e.g., 1000 = 1 sec, 500 = 0.5 sec)
-set /a DELAY_MS=1000
+set /a DELAY_MS=0
 
 :: Stream combination under test:
 :: 1 = Preview Only (Single Surface)

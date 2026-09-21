@@ -18,4 +18,12 @@ class StreamManagerTest {
         assertTrue(customPreview === manager.getOverridePreviewSize())
         assertTrue(customCapture === manager.getOverrideCaptureSize())
     }
+
+    @Test
+    fun testOverrideStreamFormat() {
+        val manager = StreamManager(null as android.content.Context?)
+        val targetFormat = 35 // ImageFormat.YUV_420_888
+        manager.setOverrideStreamFormat(targetFormat)
+        org.junit.Assert.assertEquals(targetFormat, manager.getOverrideStreamFormat())
+    }
 }

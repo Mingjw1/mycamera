@@ -23,6 +23,7 @@ class StreamManager(private val context: Context?) {
     private var overridePreviewSize: Size? = null
     private var overrideCaptureSize: Size? = null
     private var overrideVideoSize: Size? = null
+    private var overrideStreamFormat: Int = ImageFormat.JPEG
 
     fun setOverrideSizes(preview: Size?, capture: Size?, video: Size?) {
         this.overridePreviewSize = preview
@@ -32,6 +33,14 @@ class StreamManager(private val context: Context?) {
 
     fun getOverridePreviewSize() = overridePreviewSize
     fun getOverrideCaptureSize() = overrideCaptureSize
+
+    fun setOverrideStreamFormat(format: Int) {
+        this.overrideStreamFormat = format
+    }
+
+    fun getOverrideStreamFormat(): Int {
+        return this.overrideStreamFormat
+    }
 
     fun selectOptimalSizes(characteristics: CameraCharacteristics, ratio: Double) {
         val map = characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: return
@@ -48,7 +57,8 @@ class StreamManager(private val context: Context?) {
         if (overrideCaptureSize != null) {
             captureSize = overrideCaptureSize
         } else {
-            val captureSizes = map.getOutputSizes(ImageFormat.JPEG)
+            val formatToQuery = overrideStreamFormat
+            val captureSizes = map.getOutputSizes(formatToQuery) ?: map.getOutputSizes(ImageFormat.JPEG)
             captureSize = findOptimalSize(captureSizes, ratio, 4032) // Typical 12MP
         }
 
@@ -75,10 +85,10 @@ class StreamManager(private val context: Context?) {
 
     private var currentSurface: Surface? = null
 
-    fun setupImageReader(handler: Handler, listener: ImageReader.OnImageAvailableListener): Surface {
+    fun setupImageReader(handler: Handler, format: Int = ImageFormat.JPEG, listener: ImageReader.OnImageAvailableListener): Surface {
         if (imageReader == null) {
             val size = captureSize ?: Size(1920, 1080)
-            imageReader = ImageReader.newInstance(size.width, size.height, ImageFormat.JPEG, 2)
+            imageReader = ImageReader.newInstance(size.width, size.height, format, 2)
             currentSurface = imageReader!!.surface
         }
         imageReader?.setOnImageAvailableListener(listener, handler)
