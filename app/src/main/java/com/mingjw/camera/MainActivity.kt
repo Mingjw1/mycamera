@@ -22,6 +22,7 @@ import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import com.mingjw.camera.core.*
+import com.mingjw.camera.core.combo.FeatureCombo
 import com.mingjw.camera.algo.AlgorithmAdapter
 
 enum class CameraMode { PHOTO, VIDEO }
@@ -381,6 +382,12 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
                     cameraEngine.openCamera(pendingId, launchManager.previewSize, launchManager.captureSize, launchManager.eisMode, launchManager.hdrProfile)
                 }
             }
+        }
+    }
+
+    override fun onSessionConfigureFailed(combo: FeatureCombo) {
+        runOnUiThread {
+            Toast.makeText(this, "SESSION CONFIGURE FAILED: ${combo.toItsString()}", Toast.LENGTH_LONG).show()
         }
     }
 

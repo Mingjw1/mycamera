@@ -11,6 +11,10 @@ import android.util.Log
 import android.util.Size
 import android.view.Surface
 import androidx.core.app.ActivityCompat
+import com.mingjw.camera.core.combo.FeatureCombo
+import com.mingjw.camera.core.combo.OutputConfigFactory
+import com.mingjw.camera.core.combo.StreamRole
+import com.mingjw.camera.core.combo.StreamSpec
 
 class CameraEngine(private val context: Context, private val backgroundHandler: Handler) {
 
@@ -30,6 +34,8 @@ class CameraEngine(private val context: Context, private val backgroundHandler: 
         fun onCameraOpened(characteristics: CameraCharacteristics)
         fun onCameraClosed()
         fun onError(error: Int)
+        /** createCaptureSession reported onConfigureFailed for a feature-combination session. */
+        fun onSessionConfigureFailed(combo: FeatureCombo) {}
     }
 
     private var listener: EngineListener? = null
@@ -149,6 +155,61 @@ class CameraEngine(private val context: Context, private val backgroundHandler: 
             }
         } catch (e: Exception) {
             Log.e("CameraEngine", "Failed to start preview", e)
+        }
+    }
+
+    /**
+     * Feature-combination path. Every OutputConfiguration comes from OutputConfigFactory so this
+     * session is byte-for-byte what SessionSupportQuery asked the HAL about.
+     */
+    fun startSession(combo: FeatureCombo, surfaces: List<Pair<StreamSpec, Surface>>) {
+        val camera = cameraDevice ?: return
+        try {
+            selectedEisMode = combo.stabilizationMode
+            selectedHdrProfile = combo.dynamicRangeProfile
+
+            val builder = camera.createCaptureRequest(OutputConfigFactory.templateFor(combo))
+            OutputConfigFactory.applySessionParams(builder, combo)
+            surfaces.filter { it.first.role != StreamRole.STILL }.forEach { builder.addTarget(it.second) }
+
+            val characteristics = cameraManager.getCameraCharacteristics(camera.id)
+            val oisModes = characteristics.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION)
+            val hasOis = oisModes != null && oisModes.contains(CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON)
+            builder.set(
+                CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
+                if (hasOis && combo.stabilizationMode != CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF)
+                    CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON
+                else
+                    CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_OFF
+            )
+            zoomController.applyZoom(zoomController.getGlobalZoom(), builder, camera.id)
+            previewRequestBuilder = builder
+
+            val outputs = surfaces.map { (spec, surface) ->
+                OutputConfigFactory.withSurface(spec, surface, combo.dynamicRangeProfile)
+            }
+            val sessionConfig = android.hardware.camera2.params.SessionConfiguration(
+                android.hardware.camera2.params.SessionConfiguration.SESSION_REGULAR,
+                outputs,
+                context.mainExecutor,
+                object : CameraCaptureSession.StateCallback() {
+                    override fun onConfigured(session: CameraCaptureSession) {
+                        Log.d("CameraEngine", "combo session configured: ${combo.toItsString()} fps=${combo.fpsRange}")
+                        captureSession = session
+                        metadataProcessor.resetFps()
+                        updateRepeatingRequest()
+                    }
+                    override fun onConfigureFailed(session: CameraCaptureSession) {
+                        Log.e("CameraEngine", "combo session configure FAILED: ${combo.toItsString()}")
+                        listener?.onSessionConfigureFailed(combo)
+                    }
+                }
+            )
+            sessionConfig.setSessionParameters(builder.build())
+            camera.createCaptureSession(sessionConfig)
+        } catch (e: Exception) {
+            Log.e("CameraEngine", "Failed to start combo session", e)
+            listener?.onSessionConfigureFailed(combo)
         }
     }
 
