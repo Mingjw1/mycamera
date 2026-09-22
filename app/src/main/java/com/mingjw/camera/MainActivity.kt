@@ -114,12 +114,19 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
     }
 
     private lateinit var vtsSessionTester: VtsSessionStressTester
+    private lateinit var orientationTracker: DeviceOrientationTracker
 
     private fun initEngine() {
         startBackgroundThread()
         cameraEngine = CameraEngine(this, backgroundHandler!!)
         cameraEngine.setListener(this)
-        
+
+        // Physical attitude from the motion sensors; the UI itself stays locked to portrait.
+        orientationTracker = DeviceOrientationTracker(this) { deg ->
+            runOnUiThread { txtHudFps.text = txtHudFps.text.toString().replace(Regex("· device \\d+°"), "· device $deg°") }
+        }
+        cameraEngine.deviceOrientationProvider = { orientationTracker.degrees }
+
         recorderController = VideoRecorderController(
             activity = this,
             mediaRepo = mediaRepo,
@@ -140,6 +147,7 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
                 Log.d("MainActivity", "video saved to gallery")
             }
         )
+        recorderController.orientationHintProvider = { cameraEngine.currentCaptureOrientation() }
 
         streamConfigurator = StreamConfigurator(
             cameraEngine = cameraEngine,
@@ -180,7 +188,7 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
                     (fps < combo.fpsRange.lower - 1.1 || fps > combo.fpsRange.upper + 1.1)
                 runOnUiThread {
                     txtHalMetadata.text = "ISO $iso, Shutter ${shutter?.div(1000000)}ms, ID: $activeId"
-                    txtHudFps.text = "target $targetText · measured $fpsText fps"
+                    txtHudFps.text = "target $targetText · measured $fpsText fps · device ${orientationTracker.degrees}°"
                     txtHudFps.setTextColor(if (outOfRange) 0xFFFF3333.toInt() else 0xFFFFFFFF.toInt())
                 }
             }
@@ -192,8 +200,10 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
             hudPanel.visibility = if (hudPanel.visibility == android.view.View.VISIBLE) android.view.View.GONE else android.view.View.VISIBLE
         }
 
+        // The selector is the only place settings live (the old SettingsActivity wrote prefs nobody read).
         findViewById<ImageButton>(R.id.btn_settings).setOnClickListener {
-            startActivity(Intent(this, SettingsActivity::class.java))
+            startActivity(Intent(this, SelectorActivity::class.java))
+            finish()
         }
 
         findViewById<ImageButton>(R.id.btn_switch).setOnClickListener {
@@ -429,6 +439,7 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
 
     override fun onResume() {
         super.onResume()
+        orientationTracker.start()
         if (textureView.isAvailable) {
             cameraEngine.openCamera(currentCameraId, launchManager.previewSize, launchManager.captureSize, launchManager.eisMode, launchManager.hdrProfile)
         } else {
@@ -444,6 +455,7 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
     }
 
     override fun onPause() {
+        orientationTracker.stop()
         if (recorderController.isRecording) recorderController.toggleRecording()
         cameraEngine.closeCamera()
         super.onPause()

@@ -275,6 +275,21 @@ class CameraEngine(private val context: Context, private val backgroundHandler: 
         }
     }
 
+    /** Clockwise device angle (0/90/180/270) from DeviceOrientationTracker; UNKNOWN reads as upright portrait. */
+    var deviceOrientationProvider: () -> Int = { JpegOrientation.ORIENTATION_UNKNOWN }
+
+    /**
+     * Orientation that makes a capture upright for how the device is held right now — used for
+     * both JPEG_ORIENTATION and MediaRecorder.setOrientationHint, so files match the preview.
+     */
+    fun currentCaptureOrientation(): Int {
+        val id = cameraDevice?.id ?: return 0
+        val characteristics = cameraManager.getCameraCharacteristics(id)
+        val sensorOrientation = characteristics.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 0
+        val frontFacing = characteristics.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_FRONT
+        return JpegOrientation.fromDeviceOrientation(sensorOrientation, deviceOrientationProvider(), frontFacing)
+    }
+
     fun takePicture(captureSurface: Surface) {
         val camera = cameraDevice ?: return
         val session = captureSession ?: return
@@ -283,11 +298,9 @@ class CameraEngine(private val context: Context, private val backgroundHandler: 
             val builder = camera.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE)
             builder.addTarget(captureSurface)
             
-            // Fix rotation (reference algorithm from the SENSOR_ORIENTATION docs)
-            val sensorOrientation = characteristics.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 0
-            val frontFacing = characteristics.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_FRONT
-            val jpegOrientation = JpegOrientation.compute(sensorOrientation, getDeviceRotation(), frontFacing)
-            Log.d("CameraEngine", "takePicture: sensor=$sensorOrientation display=${getDeviceRotation()} front=$frontFacing → JPEG_ORIENTATION=$jpegOrientation")
+            // Orientation from the motion sensors (UI is locked to portrait, so display rotation is useless here)
+            val jpegOrientation = currentCaptureOrientation()
+            Log.d("CameraEngine", "takePicture: device=${deviceOrientationProvider()} → JPEG_ORIENTATION=$jpegOrientation")
             builder.set(CaptureRequest.JPEG_ORIENTATION, jpegOrientation)
             
             zoomController.applyZoom(zoomController.getGlobalZoom(), builder, camera.id)
@@ -303,23 +316,6 @@ class CameraEngine(private val context: Context, private val backgroundHandler: 
             }, backgroundHandler)
         } catch (e: Exception) {
             Log.e("CameraEngine", "Failed to take picture", e)
-        }
-    }
-
-    private fun getDeviceRotation(): Int {
-        val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as android.view.WindowManager
-        val rotation = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
-            context.display?.rotation ?: Surface.ROTATION_0
-        } else {
-            @Suppress("DEPRECATION")
-            windowManager.defaultDisplay.rotation
-        }
-        return when (rotation) {
-            Surface.ROTATION_0 -> 0
-            Surface.ROTATION_90 -> 90
-            Surface.ROTATION_180 -> 180
-            Surface.ROTATION_270 -> 270
-            else -> 0
         }
     }
 

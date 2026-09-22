@@ -39,7 +39,10 @@ class VideoRecorderController(
     @Volatile var recordingStartMillis = 0L
         private set
 
-    private data class PrepareParams(val size: Size, val fps: Int, val hlg10: Boolean)
+    private data class PrepareParams(val size: Size, val fps: Int, val hlg10: Boolean, val orientationHint: Int)
+
+    /** setOrientationHint value for the device's current attitude (CameraEngine.currentCaptureOrientation). */
+    var orientationHintProvider: () -> Int = { 0 }
 
     @Volatile private var lastPrepare: PrepareParams? = null
     @Volatile private var busy = false
@@ -75,6 +78,7 @@ class VideoRecorderController(
         mediaRecorder?.release()
         mediaRecorder = null
         val surface = persistentSurface ?: MediaCodec.createPersistentInputSurface().also { persistentSurface = it }
+        val orientationHint = orientationHintProvider()
 
         return try {
             @Suppress("DEPRECATION")
@@ -99,9 +103,11 @@ class VideoRecorderController(
                     setVideoEncoder(MediaRecorder.VideoEncoder.H264)
                 }
                 setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+                setOrientationHint(orientationHint) // file plays upright the way the preview looked
                 prepare()
             }
-            lastPrepare = PrepareParams(videoSize, fps, hlg10)
+            lastPrepare = PrepareParams(videoSize, fps, hlg10, orientationHint)
+            Log.d("VideoRecorderController", "prepared ${videoSize.width}x${videoSize.height}@$fps hlg10=$hlg10 orientationHint=$orientationHint")
             true
         } catch (e: Exception) {
             Log.e("VideoRecorderController", "MediaRecorder prepare failed (${videoSize.width}x${videoSize.height}@$fps hlg10=$hlg10)", e)
@@ -144,9 +150,17 @@ class VideoRecorderController(
         isRecording = true
         recordingStartMillis = System.currentTimeMillis()
         onRecordingStateChanged(true)
+        val params = lastPrepare
+        val wantedHint = orientationHintProvider()
         io.execute {
             try {
-                recorder.start()
+                // The orientation hint is baked in at prepare(); if the phone was turned since, re-prepare
+                // on the same persistent Surface first (session untouched) so the file matches the preview.
+                val toStart = if (params != null && params.orientationHint != wantedHint) {
+                    Log.d("VideoRecorderController", "orientation changed ${params.orientationHint}→$wantedHint, re-preparing")
+                    if (prepareMediaRecorder(params.size, params.fps, params.hlg10)) mediaRecorder else null
+                } else recorder
+                (toStart ?: throw IllegalStateException("re-prepare failed")).start()
             } catch (e: Exception) {
                 Log.e("VideoRecorderController", "Record start failed", e)
                 activity.runOnUiThread {
