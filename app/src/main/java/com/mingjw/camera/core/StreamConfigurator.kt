@@ -1,11 +1,16 @@
 package com.mingjw.camera.core
 
 import android.graphics.ImageFormat
+import android.graphics.SurfaceTexture
 import android.hardware.camera2.CameraCharacteristics
 import android.os.Handler
 import android.util.Log
 import android.util.Size
 import android.view.Surface
+import com.mingjw.camera.core.combo.FeatureCombo
+import com.mingjw.camera.core.combo.StreamRole
+import com.mingjw.camera.core.combo.StreamSpec
+import com.mingjw.camera.core.combo.toSize
 
 class StreamConfigurator(
     private val cameraEngine: CameraEngine,
@@ -61,6 +66,56 @@ class StreamConfigurator(
             return true
         }
         return false
+    }
+
+    data class ComboSurfaces(val surfaces: List<Pair<StreamSpec, Surface>>, val notes: List<String>)
+
+    /**
+     * Feature-combination path: build one real Surface per StreamSpec and hand them to the engine.
+     * [previewTexture] is the on-screen TextureView's SurfaceTexture.
+     */
+    fun configureFromCombo(
+        combo: FeatureCombo,
+        previewTexture: SurfaceTexture,
+        recorder: VideoRecorderController
+    ): ComboSurfaces {
+        val sm = cameraEngine.streamManager
+        val notes = mutableListOf<String>()
+        var onScreenUsed = false
+
+        val surfaces = combo.streams.map { spec ->
+            val size = spec.size.toSize()
+            val surface: Surface = when (spec.role) {
+                StreamRole.PREVIEW -> {
+                    if (!onScreenUsed) {
+                        onScreenUsed = true
+                        previewTexture.setDefaultBufferSize(size.width, size.height)
+                        Surface(previewTexture)
+                    } else {
+                        sm.createOffscreenSurface(size)
+                    }
+                }
+                StreamRole.VIDEO -> {
+                    val ok = recorder.prepareMediaRecorder(size, combo.fpsRange.upper, spec.hlg10)
+                    val recorderSurface = if (ok) recorder.mediaRecorder?.surface else null
+                    if (recorderSurface != null) {
+                        recorderSurface
+                    } else {
+                        notes += "video: no encoder"
+                        sm.createOffscreenSurface(size)
+                    }
+                }
+                StreamRole.STILL -> sm.setupRoleImageReader(StreamRole.STILL, backgroundHandler, spec.format, size) { }
+                StreamRole.ANALYSIS -> sm.setupRoleImageReader(StreamRole.ANALYSIS, backgroundHandler, spec.format, size) { reader ->
+                    reader.acquireLatestImage()?.close() // never let the analysis stream back-pressure the HAL
+                }
+            }
+            spec to surface
+        }
+
+        Log.d("StreamConfigurator", "combo surfaces: ${combo.toSpecString()} notes=$notes")
+        cameraEngine.startSession(combo, surfaces)
+        return ComboSurfaces(surfaces, notes)
     }
 
     /**

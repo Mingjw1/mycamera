@@ -23,6 +23,8 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import com.mingjw.camera.core.*
 import com.mingjw.camera.core.combo.FeatureCombo
+import com.mingjw.camera.core.combo.StreamRole
+import com.mingjw.camera.core.combo.toSize
 import com.mingjw.camera.algo.AlgorithmAdapter
 
 enum class CameraMode { PHOTO, VIDEO }
@@ -39,6 +41,10 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
     private lateinit var txtZoomValue: TextView
     private lateinit var txtResInfo: TextView
     private lateinit var txtHalMetadata: TextView
+    private lateinit var hudPanel: android.view.View
+    private lateinit var txtHudCombo: TextView
+    private lateinit var txtHudFps: TextView
+    private lateinit var txtHudStatus: TextView
 
     // Decoupled Logic Managers
     private lateinit var cameraEngine: CameraEngine
@@ -90,6 +96,10 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
         txtZoomValue = findViewById(R.id.txt_zoom_value)
         txtResInfo = findViewById(R.id.txt_resolution_info)
         txtHalMetadata = findViewById(R.id.txt_hal_metadata)
+        hudPanel = findViewById(R.id.hud_panel)
+        txtHudCombo = findViewById(R.id.txt_hud_combo)
+        txtHudFps = findViewById(R.id.txt_hud_fps)
+        txtHudStatus = findViewById(R.id.txt_hud_status)
     }
 
     private lateinit var vtsSessionTester: VtsSessionStressTester
@@ -142,15 +152,26 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
                 val iso = result.get(CaptureResult.SENSOR_SENSITIVITY)
                 val shutter = result.get(CaptureResult.SENSOR_EXPOSURE_TIME)
                 val activeId = result.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID) ?: "-"
+                val combo = launchManager.featureCombo
                 val fpsText = if (fps == null) "--" else String.format("%.2f", fps)
+                val targetText = combo?.fpsRange?.toString() ?: "--"
+                // ITS _FPS_ATOL_METADATA = 1.1
+                val outOfRange = combo != null && fps != null &&
+                    (fps < combo.fpsRange.lower - 1.1 || fps > combo.fpsRange.upper + 1.1)
                 runOnUiThread {
-                    txtHalMetadata.text = "ISO $iso, Shutter ${shutter?.div(1000000)}ms, ID: $activeId, ${fpsText} fps"
+                    txtHalMetadata.text = "ISO $iso, Shutter ${shutter?.div(1000000)}ms, ID: $activeId"
+                    txtHudFps.text = "target $targetText · measured $fpsText fps"
+                    txtHudFps.setTextColor(if (outOfRange) 0xFFFF3333.toInt() else 0xFFFFFFFF.toInt())
                 }
             }
         })
     }
 
     private fun setupListeners() {
+        txtResInfo.setOnClickListener {
+            hudPanel.visibility = if (hudPanel.visibility == android.view.View.VISIBLE) android.view.View.GONE else android.view.View.VISIBLE
+        }
+
         findViewById<ImageButton>(R.id.btn_settings).setOnClickListener {
             startActivity(Intent(this, SettingsActivity::class.java))
         }
@@ -183,7 +204,16 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
         modeVideo.setOnClickListener { switchMode(CameraMode.VIDEO) }
 
         btnShutter.setOnClickListener {
-            if (currentMode == CameraMode.PHOTO) takePicture() else recorderController.toggleRecording()
+            if (currentMode == CameraMode.PHOTO) {
+                takePicture()
+            } else {
+                val combo = launchManager.featureCombo
+                if (combo != null && !combo.hasVideoStream()) {
+                    Toast.makeText(this, "This combination has no VIDEO stream", Toast.LENGTH_SHORT).show()
+                } else {
+                    recorderController.toggleRecording()
+                }
+            }
         }
 
         imgThumbnail.setOnClickListener {
@@ -211,17 +241,51 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
         }
     }
 
+    private fun describeFeatures(combo: FeatureCombo): String {
+        val hdr = if (combo.dynamicRangeProfile == android.hardware.camera2.params.DynamicRangeProfiles.STANDARD) "SDR" else "HLG10/HDR(${combo.dynamicRangeProfile})"
+        val eis = when (combo.stabilizationMode) {
+            CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_ON -> "EIS ON"
+            CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_PREVIEW_STABILIZATION -> "EIS PREVIEW"
+            else -> "EIS OFF"
+        }
+        return "$hdr · $eis"
+    }
+
     private fun switchMode(mode: CameraMode) {
         if (currentMode == mode) return
         currentMode = mode
         modePhoto.setTextColor(if (mode == CameraMode.PHOTO) 0xFFFFCC00.toInt() else 0xFFFFFFFF.toInt())
         modeVideo.setTextColor(if (mode == CameraMode.VIDEO) 0xFFFFCC00.toInt() else 0xFFFFFFFF.toInt())
         updateShutterButton(recording = false)
-        if (mode == CameraMode.VIDEO) recorderController.prepareMediaRecorder(cameraEngine.streamManager.getVideoSize())
+        if (mode == CameraMode.VIDEO && launchManager.featureCombo == null) {
+            recorderController.prepareMediaRecorder(cameraEngine.streamManager.getVideoSize())
+        }
         closeAndReopen()
     }
 
     private fun takePicture() {
+        val combo = launchManager.featureCombo
+        if (combo != null) {
+            val stillSpec = combo.streams.firstOrNull { it.role == StreamRole.STILL }
+            if (stillSpec == null) {
+                Toast.makeText(this, "This combination has no STILL stream", Toast.LENGTH_SHORT).show()
+                return
+            }
+            // Reuse the reader the session was configured with; replacing it would invalidate the session.
+            val surface = cameraEngine.streamManager.getRoleSurface(StreamRole.STILL)
+            if (surface == null) {
+                Toast.makeText(this, "STILL reader not configured", Toast.LENGTH_SHORT).show()
+                return
+            }
+            cameraEngine.streamManager.setRoleImageListener(StreamRole.STILL, backgroundHandler!!) { reader ->
+                val image = reader.acquireLatestImage() ?: return@setRoleImageListener
+                val bytes = ImageUtils.imageToByteArray(image)
+                image.close()
+                mediaRepo.saveImage(bytes) { bitmap -> runOnUiThread { imgThumbnail.setImageBitmap(bitmap) } }
+            }
+            cameraEngine.takePicture(surface)
+            return
+        }
         val captureSurface = cameraEngine.streamManager.setupImageReader(backgroundHandler!!) { reader ->
             val image = reader.acquireLatestImage() ?: return@setupImageReader
             val bytes = ImageUtils.imageToByteArray(image)
@@ -318,6 +382,28 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
             return
         }
 
+        // 0.5 Feature-combination path (combo_spec intent extra / new selector)
+        launchManager.featureCombo?.let { combo ->
+            val texture = textureView.surfaceTexture ?: return
+            val previewSpec = combo.streams.firstOrNull { it.role == StreamRole.PREVIEW } ?: combo.streams.first()
+            runOnUiThread {
+                txtResInfo.text = combo.toItsString()
+                txtHudCombo.text = "${combo.toItsString()}\n${describeFeatures(combo)}"
+                txtHudStatus.visibility = android.view.View.GONE
+                val isLandscape = resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+                if (isLandscape) textureView.setAspectRatio(previewSpec.size.width, previewSpec.size.height)
+                else textureView.setAspectRatio(previewSpec.size.height, previewSpec.size.width)
+            }
+            val result = streamConfigurator.configureFromCombo(combo, texture, recorderController)
+            if (result.notes.isNotEmpty()) {
+                runOnUiThread {
+                    txtHudStatus.text = result.notes.joinToString(" · ")
+                    txtHudStatus.visibility = android.view.View.VISIBLE
+                }
+            }
+            return
+        }
+
         // 1. Intercept for Custom Single Stream (Bypass modes 5, 6, 7)
         val isHandledByBypass = streamConfigurator.dispatchConfiguration(
             characteristics = characteristics,
@@ -387,6 +473,8 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
 
     override fun onSessionConfigureFailed(combo: FeatureCombo) {
         runOnUiThread {
+            txtHudStatus.text = "SESSION CONFIGURE FAILED"
+            txtHudStatus.visibility = android.view.View.VISIBLE
             Toast.makeText(this, "SESSION CONFIGURE FAILED: ${combo.toItsString()}", Toast.LENGTH_LONG).show()
         }
     }

@@ -59,15 +59,34 @@
             android:layout_height="wrap_content"
             android:layout_gravity="center" />
 
-        <!-- Metadata Dashboard -->
+        <!-- HUD: tap txt_resolution_info in the top bar to collapse/expand -->
         <LinearLayout
+            android:id="@+id/hud_panel"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_gravity="top"
             android:orientation="vertical"
             android:padding="8dp"
             android:background="#66000000">
-            
+
+            <TextView
+                android:id="@+id/txt_hud_combo"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="legacy pipeline"
+                android:textColor="#FFCC00"
+                android:textSize="11sp"
+                android:fontFamily="monospace" />
+
+            <TextView
+                android:id="@+id/txt_hud_fps"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="target -- · measured -- fps"
+                android:textColor="#FFFFFF"
+                android:textSize="11sp"
+                android:fontFamily="monospace" />
+
             <TextView
                 android:id="@+id/txt_hal_metadata"
                 android:layout_width="wrap_content"
@@ -76,6 +95,17 @@
                 android:textColor="#00FF00"
                 android:textSize="10sp"
                 android:fontFamily="monospace" />
+
+            <TextView
+                android:id="@+id/txt_hud_status"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text=""
+                android:textColor="#FF3333"
+                android:textSize="11sp"
+                android:textStyle="bold"
+                android:fontFamily="monospace"
+                android:visibility="gone" />
         </LinearLayout>
     </FrameLayout>
 
