@@ -6,15 +6,12 @@ import android.graphics.SurfaceTexture
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.params.StreamConfigurationMap
 import android.media.ImageReader
-import android.media.MediaCodecInfo
-import android.media.MediaCodecList
-import android.media.MediaFormat
 import android.media.MediaRecorder
 import android.os.Handler
 import android.util.Log
 import android.util.Size
 import android.view.Surface
-import com.mingjw.camera.core.combo.Dim
+import com.mingjw.camera.core.combo.EncoderSupport
 import com.mingjw.camera.core.combo.StreamRole
 import com.mingjw.camera.core.combo.VideoSizePolicy
 import com.mingjw.camera.core.combo.toDim
@@ -78,21 +75,10 @@ class StreamManager(private val context: Context?) {
             videoSize = overrideVideoSize
         } else {
             val videoSizes = map.getOutputSizes(MediaRecorder::class.java) ?: map.getOutputSizes(android.graphics.SurfaceTexture::class.java)
-            val chosen = VideoSizePolicy.choose(videoSizes.map { it.toDim() }, ratio, 3840) { isEncodable(it) }
+            val chosen = VideoSizePolicy.choose(videoSizes.map { it.toDim() }, ratio, 3840) { EncoderSupport.isAvcSizeSupported(it) }
             videoSize = chosen?.toSize() ?: findOptimalSize(videoSizes, ratio, 3840)
             Log.d("StreamManager", "video size: ${videoSize} (encoder-checked=${chosen != null})")
         }
-    }
-
-    private val avcCapabilities: MediaCodecInfo.VideoCapabilities? by lazy {
-        MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
-            .firstOrNull { it.isEncoder && it.supportedTypes.any { t -> t.equals(MediaFormat.MIMETYPE_VIDEO_AVC, ignoreCase = true) } }
-            ?.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC)?.videoCapabilities
-    }
-
-    private fun isEncodable(size: Dim): Boolean {
-        val caps = avcCapabilities ?: return true // no encoder info → don't filter
-        return caps.isSizeSupported(size.width, size.height)
     }
 
     private fun findOptimalSize(sizes: Array<Size>, ratio: Double, maxWidth: Int): Size {

@@ -87,6 +87,21 @@ data class FeatureCombo(
     fun hasVideoStream() = streams.any { it.role == StreamRole.VIDEO }
 
     /**
+     * VIDEO mode like the system camera: a dedicated recording stream while the preview keeps
+     * running. Returns this combo unchanged if it already has a VIDEO stream; otherwise appends a
+     * PRIVATE @recorder stream of [size] right after the last PRIVATE stream (ITS video_stream_index).
+     */
+    fun withVideoStream(size: Dim): FeatureCombo {
+        if (hasVideoStream()) return this
+        val lastPriv = streams.indexOfLast { it.format == ImageFormat.PRIVATE }
+        val hlg10 = dynamicRangeProfile != 1L /* DynamicRangeProfiles.STANDARD */ &&
+            streams.any { it.format == ImageFormat.PRIVATE && it.hlg10 }
+        val video = StreamSpec(ImageFormat.PRIVATE, size, StreamRole.VIDEO, ConsumerType.MEDIA_RECORDER, Formats.STREAM_USE_CASE_DEFAULT, hlg10)
+        val newStreams = streams.toMutableList().apply { add(lastPriv + 1, video) }
+        return copy(streams = newStreams)
+    }
+
+    /**
      * Things the HAL may accept but this app cannot execute faithfully. Purely informational: the
      * selector shows them next to the support result and never blocks Open.
      */

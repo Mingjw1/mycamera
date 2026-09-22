@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Matrix
 import android.graphics.SurfaceTexture
 import android.hardware.camera2.*
 import android.os.Bundle
@@ -21,9 +22,14 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import com.mingjw.camera.core.*
 import com.mingjw.camera.core.combo.FeatureCombo
+import com.mingjw.camera.core.combo.PreviewTransform
 import com.mingjw.camera.core.combo.StreamRole
+import com.mingjw.camera.core.combo.toSize
 import com.mingjw.camera.algo.AlgorithmAdapter
 import java.util.Locale
 
@@ -32,7 +38,7 @@ enum class CameraMode { PHOTO, VIDEO }
 class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
 
     // UI Components
-    private lateinit var textureView: AutoFitTextureView
+    private lateinit var textureView: TextureView
     private lateinit var btnShutter: ImageButton
     private lateinit var imgThumbnail: ImageView
     private lateinit var modePhoto: TextView
@@ -59,13 +65,16 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
     private var currentCameraId = "0"
     private var currentMode = CameraMode.PHOTO
     private var pendingCameraId: String? = null
-    
+    /** Buffer size of the on-screen preview stream; drives the center-crop transform. */
+    private var currentPreviewSize: Size? = null
+
     private var backgroundThread: HandlerThread? = null
     private var backgroundHandler: Handler? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
+        applySystemBarInsets(findViewById(R.id.root))
 
         launchManager.readFromIntent(intent)
         currentCameraId = launchManager.cameraId
@@ -210,9 +219,7 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
                 takePicture()
             } else {
                 val combo = launchManager.featureCombo
-                if (combo != null && !combo.hasVideoStream()) {
-                    Toast.makeText(this, "This combination has no VIDEO stream", Toast.LENGTH_SHORT).show()
-                } else if (combo != null && recorderController.mediaRecorder == null) {
+                if (combo != null && recorderController.mediaRecorder == null) {
                     // VIDEO stream fell back to an off-screen Surface (no encoder) — nothing to record into.
                     Toast.makeText(this, "No recorder prepared for this combination", Toast.LENGTH_SHORT).show()
                 } else {
@@ -230,6 +237,52 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
         }
 
         setupZoomControls()
+    }
+
+    /** Edge-to-edge (targetSdk 35+): keep the top bar below the status bar and the controls above the navigation bar. */
+    private fun applySystemBarInsets(root: android.view.View) {
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+            v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            insets
+        }
+    }
+
+    /**
+     * The combo MainActivity actually runs. In VIDEO mode a combo without a recording stream gets a
+     * dedicated PRIVATE @recorder stream appended (system-camera behaviour: preview keeps running,
+     * recording is its own stream). PHOTO mode runs the selected combo exactly.
+     */
+    private fun effectiveCombo(): FeatureCombo? {
+        val combo = launchManager.featureCombo ?: return null
+        if (currentMode != CameraMode.VIDEO) return combo
+        val videoSize = launchManager.videoSize
+            ?: combo.streams.firstOrNull { it.role == StreamRole.PREVIEW }?.size
+            ?: combo.streams.first().size
+        return combo.withVideoStream(videoSize)
+    }
+
+    /** Center-crop the preview buffer into the fixed TextureView: never stretch, never letterbox. */
+    private fun applyPreviewTransform() {
+        val size = currentPreviewSize ?: return
+        val vw = textureView.width
+        val vh = textureView.height
+        if (vw == 0 || vh == 0) return
+        val rotation = when (display?.rotation ?: Surface.ROTATION_0) {
+            Surface.ROTATION_90 -> 90
+            Surface.ROTATION_180 -> 180
+            Surface.ROTATION_270 -> 270
+            else -> 0
+        }
+        val t = PreviewTransform.centerCrop(vw, vh, size.width, size.height, rotation)
+        val cx = vw / 2f
+        val cy = vh / 2f
+        val matrix = Matrix().apply {
+            setScale(t.scaleX, t.scaleY, cx, cy)
+            postRotate(t.rotation, cx, cy)
+        }
+        textureView.setTransform(matrix)
     }
 
     private fun updateShutterButton(recording: Boolean) {
@@ -364,7 +417,7 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
                 override fun onSurfaceTextureAvailable(s: SurfaceTexture, w: Int, h: Int) {
                     cameraEngine.openCamera(currentCameraId, launchManager.previewSize, launchManager.captureSize, launchManager.eisMode, launchManager.hdrProfile)
                 }
-                override fun onSurfaceTextureSizeChanged(s: SurfaceTexture, w: Int, h: Int) {}
+                override fun onSurfaceTextureSizeChanged(s: SurfaceTexture, w: Int, h: Int) { applyPreviewTransform() }
                 override fun onSurfaceTextureDestroyed(s: SurfaceTexture) = true
                 override fun onSurfaceTextureUpdated(s: SurfaceTexture) {}
             }
@@ -388,16 +441,17 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
         }
 
         // 0.5 Feature-combination path (combo_spec intent extra / new selector)
-        launchManager.featureCombo?.let { combo ->
+        effectiveCombo()?.let { combo ->
             val texture = textureView.surfaceTexture ?: return
             val previewSpec = combo.streams.firstOrNull { it.role == StreamRole.PREVIEW } ?: combo.streams.first()
+            val autoVideo = combo !== launchManager.featureCombo
+            currentPreviewSize = previewSpec.size.toSize()
             runOnUiThread {
                 txtResInfo.text = combo.toItsString()
-                txtHudCombo.text = "${combo.toItsString()}\n${describeFeatures(combo)}"
+                txtHudCombo.text = "${combo.toItsString()}\n${describeFeatures(combo)}" +
+                    if (autoVideo) "\nvideo stream auto-added for VIDEO mode" else ""
                 txtHudStatus.visibility = android.view.View.GONE
-                val isLandscape = resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
-                if (isLandscape) textureView.setAspectRatio(previewSpec.size.width, previewSpec.size.height)
-                else textureView.setAspectRatio(previewSpec.size.height, previewSpec.size.width)
+                applyPreviewTransform()
             }
             val result = streamConfigurator.configureFromCombo(combo, texture, recorderController)
             if (result.notes.isNotEmpty()) {
@@ -424,14 +478,12 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
         val previewSize = cameraEngine.streamManager.getPreviewSize() ?: return
         val captureSize = cameraEngine.streamManager.getCaptureSize()
         
-        runOnUiThread { 
+        currentPreviewSize = previewSize
+        runOnUiThread {
             txtResInfo.text = "Pre: ${previewSize.width}x${previewSize.height} | Cap: ${captureSize?.width}x${captureSize?.height}"
-            val isLandscape = resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
-            if (isLandscape) {
-                textureView.setAspectRatio(previewSize.width, previewSize.height)
-            } else {
-                textureView.setAspectRatio(previewSize.height, previewSize.width)
-            }
+            txtHudCombo.text = "legacy pipeline"
+            txtHudStatus.visibility = android.view.View.GONE
+            applyPreviewTransform()
         }
         
         val texture = textureView.surfaceTexture ?: return
@@ -449,17 +501,8 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
 
     override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
         super.onConfigurationChanged(newConfig)
-        val previewSize = cameraEngine.streamManager.getPreviewSize()
-        if (previewSize != null) {
-            val isLandscape = newConfig.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
-            runOnUiThread {
-                if (isLandscape) {
-                    textureView.setAspectRatio(previewSize.width, previewSize.height)
-                } else {
-                    textureView.setAspectRatio(previewSize.height, previewSize.width)
-                }
-            }
-        }
+        // The view is re-laid out after this callback; apply the transform once the new size is known.
+        textureView.post { applyPreviewTransform() }
     }
 
     override fun onCameraClosed() {

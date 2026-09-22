@@ -2,17 +2,17 @@
 <androidx.constraintlayout.widget.ConstraintLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     xmlns:tools="http://schemas.android.com/tools"
+    android:id="@+id/root"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="@android:color/black"
     tools:context=".MainActivity">
 
-    <!-- 顶栏：增加 24dp 的顶部间距以避开状态栏 -->
+    <!-- 顶栏：状态栏高度由 MainActivity 通过 window insets 作为 root padding 处理 -->
     <LinearLayout
         android:id="@+id/top_control_bar"
         android:layout_width="match_parent"
         android:layout_height="72dp"
-        android:layout_marginTop="32dp"
         android:background="#99000000"
         android:gravity="center_vertical"
         android:orientation="horizontal"
@@ -53,11 +53,11 @@
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintTop_toBottomOf="@+id/top_control_bar">
 
-        <com.mingjw.camera.AutoFitTextureView
+        <!-- Fixed to the container; aspect ratio is handled by a center-crop setTransform, never by resizing the view. -->
+        <TextureView
             android:id="@+id/texture"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_gravity="center" />
+            android:layout_width="match_parent"
+            android:layout_height="match_parent" />
 
         <!-- HUD: tap txt_resolution_info in the top bar to collapse/expand -->
         <LinearLayout
@@ -109,12 +109,11 @@
         </LinearLayout>
     </FrameLayout>
 
-    <!-- 底部操作区：增加 24dp 的底部间距以避开底部导航条 -->
+    <!-- 底部操作区：导航栏高度由 MainActivity 通过 window insets 作为 root padding 处理 -->
     <LinearLayout
         android:id="@+id/bottom_control_area"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginBottom="32dp"
         android:background="#000000"
         android:orientation="vertical"
         app:layout_constraintBottom_toBottomOf="parent">

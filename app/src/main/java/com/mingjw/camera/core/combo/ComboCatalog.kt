@@ -5,6 +5,7 @@ import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CameraMetadata
 import android.hardware.camera2.params.DynamicRangeProfiles
 import android.hardware.camera2.params.MandatoryStreamCombination
+import android.media.MediaRecorder
 import android.util.Log
 import android.util.Range
 import android.util.Size
@@ -21,7 +22,9 @@ data class Catalog(
     val dynamicRangeProfiles: List<Long>,
     val stabilizationModes: List<Int>,
     val streamUseCases: List<Long>,
-    val deviceSetupSupported: Boolean
+    val deviceSetupSupported: Boolean,
+    /** MediaRecorder output sizes the device's H.264 encoder accepts, largest first (VIDEO-mode recording stream). */
+    val recorderSizes: List<Dim> = emptyList()
 )
 
 object ComboCatalog {
@@ -53,13 +56,19 @@ object ComboCatalog {
         val useCases = chars.get(CameraCharacteristics.SCALER_AVAILABLE_STREAM_USE_CASES)?.toList()
             ?.ifEmpty { null } ?: listOf(Formats.STREAM_USE_CASE_DEFAULT)
 
+        val recorderSizes = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+            ?.getOutputSizes(MediaRecorder::class.java).orEmpty()
+            .map { it.toDim() }
+            .filter { EncoderSupport.isAvcSizeSupported(it) }
+            .sortedByDescending { it.area }
+
         val setupSupported = try {
             cameraManager.isCameraDeviceSetupSupported(cameraId)
         } catch (e: Exception) {
             Log.w(TAG, "isCameraDeviceSetupSupported failed", e); false
         }
 
-        return Catalog(shapes, fpsRanges, profiles, stab, useCases, setupSupported)
+        return Catalog(shapes, fpsRanges, profiles, stab, useCases, setupSupported, recorderSizes)
     }
 
     private fun flatten(combos: Array<MandatoryStreamCombination>?, source: CatalogSource): List<RawCombo> =

@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <androidx.constraintlayout.widget.ConstraintLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:id="@+id/root"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="#121212">
@@ -72,6 +73,10 @@
             <!-- FPS -->
             <TextView style="@style/ComboSectionLabel" android:text="AE target FPS range" />
             <Spinner android:id="@+id/spinner_fps" style="@style/ComboSpinner" />
+
+            <!-- VIDEO-mode recording stream (only used when the combination has no @recorder stream) -->
+            <TextView style="@style/ComboSectionLabel" android:text="VIDEO mode recording size (added when no recorder stream)" />
+            <Spinner android:id="@+id/spinner_video_size" style="@style/ComboSpinner" />
 
             <!-- HDR -->
             <TextView style="@style/ComboSectionLabel" android:text="Dynamic range profile" />

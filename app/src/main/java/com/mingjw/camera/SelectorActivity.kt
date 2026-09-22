@@ -29,7 +29,11 @@ import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import com.mingjw.camera.core.combo.Catalog
+import com.mingjw.camera.core.combo.VideoSizePolicy
 import com.mingjw.camera.core.combo.ComboCatalog
 import com.mingjw.camera.core.combo.ComboShape
 import com.mingjw.camera.core.combo.ConsumerType
@@ -57,6 +61,7 @@ class SelectorActivity : AppCompatActivity() {
     private lateinit var spinnerShape: Spinner
     private lateinit var streamRows: LinearLayout
     private lateinit var spinnerFps: Spinner
+    private lateinit var spinnerVideoSize: Spinner
     private lateinit var spinnerDynamicRange: Spinner
     private lateinit var switchStabilized: Switch
     private lateinit var spinnerStabilization: Spinner
@@ -85,6 +90,13 @@ class SelectorActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_selector)
+        // Edge-to-edge (targetSdk 35+): inset the whole screen so the pinned result bar clears the navigation bar.
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        ViewCompat.setOnApplyWindowInsetsListener(findViewById(R.id.root)) { v, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+            v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            insets
+        }
         cameraManager = getSystemService(Context.CAMERA_SERVICE) as CameraManager
         supportQuery = SessionSupportQuery(cameraManager)
 
@@ -93,6 +105,7 @@ class SelectorActivity : AppCompatActivity() {
         spinnerShape = findViewById(R.id.spinner_shape)
         streamRows = findViewById(R.id.stream_rows)
         spinnerFps = findViewById(R.id.spinner_fps)
+        spinnerVideoSize = findViewById(R.id.spinner_video_size)
         spinnerDynamicRange = findViewById(R.id.spinner_dynamic_range)
         switchStabilized = findViewById(R.id.switch_stabilized)
         spinnerStabilization = findViewById(R.id.spinner_stabilization)
@@ -188,6 +201,13 @@ class SelectorActivity : AppCompatActivity() {
 
         spinnerFps.adapter = adapterOf(cat.fpsRanges.map { it.toString() })
         spinnerFps.onItemSelectedListener = onSelected { onAnyChange() }
+
+        // Recording size for VIDEO mode when the combo has no recorder stream. Candidates are
+        // encoder-checked MediaRecorder sizes; default = largest 16:9 (or any) size ≤ 1920 wide.
+        spinnerVideoSize.adapter = adapterOf(cat.recorderSizes.map { it.toString() })
+        spinnerVideoSize.isEnabled = cat.recorderSizes.isNotEmpty()
+        val defaultVideo = VideoSizePolicy.choose(cat.recorderSizes, 16.0 / 9.0, maxWidth = 1920) { true }
+        spinnerVideoSize.setSelection(cat.recorderSizes.indexOf(defaultVideo).coerceAtLeast(0))
 
         spinnerDynamicRange.adapter = adapterOf(cat.dynamicRangeProfiles.map { profileLabel(it) })
         spinnerDynamicRange.onItemSelectedListener = onSelected { refreshHlgEnabled(); applyDefaultHlg10(); onAnyChange() }
@@ -347,6 +367,10 @@ class SelectorActivity : AppCompatActivity() {
             putExtra("fps_max", combo.fpsRange.upper)
             putExtra("eis_mode", combo.stabilizationMode)
             putExtra("hdr_profile", combo.dynamicRangeProfile)
+            catalog?.recorderSizes?.getOrNull(spinnerVideoSize.selectedItemPosition)?.let {
+                putExtra("video_width", it.width)
+                putExtra("video_height", it.height)
+            }
         })
     }
 

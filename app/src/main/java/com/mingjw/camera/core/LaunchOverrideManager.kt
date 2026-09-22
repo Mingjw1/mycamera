@@ -4,6 +4,7 @@ import android.content.Intent
 import android.hardware.camera2.CameraMetadata
 import android.util.Log
 import android.util.Size
+import com.mingjw.camera.core.combo.Dim
 import com.mingjw.camera.core.combo.FeatureCombo
 import com.mingjw.camera.core.combo.FpsRange
 
@@ -29,6 +30,10 @@ class LaunchOverrideManager {
     var featureCombo: FeatureCombo? = null
         private set
 
+    /** Recording-stream size for VIDEO mode when the combo has no recorder stream (`video_width`/`video_height`). */
+    var videoSize: Dim? = null
+        private set
+
     fun readFromIntent(intent: Intent) {
         val intentCameraId = intent.getStringExtra("camera_id")
         Log.d("LaunchOverrideManager", "readFromIntent: intentCameraId = $intentCameraId")
@@ -51,6 +56,9 @@ class LaunchOverrideManager {
             captureSize = if (cWidth > 0 && cHeight > 0) Size(cWidth, cHeight) else null
 
             featureCombo = readCombo(intent)
+            val vW = intent.getIntExtra("video_width", -1)
+            val vH = intent.getIntExtra("video_height", -1)
+            videoSize = if (vW > 0 && vH > 0) Dim(vW, vH) else null
         }
     }
 
@@ -72,5 +80,6 @@ class LaunchOverrideManager {
         eisMode = CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF
         hdrProfile = 1L
         featureCombo = null
+        videoSize = null
     }
 }
