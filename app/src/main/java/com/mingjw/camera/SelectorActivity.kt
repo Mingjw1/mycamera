@@ -32,7 +32,10 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import com.mingjw.camera.core.SelectionPrefs
 import com.mingjw.camera.core.combo.Catalog
+import com.mingjw.camera.core.combo.RestorePlan
+import com.mingjw.camera.core.combo.SelectionRestore
 import com.mingjw.camera.core.combo.VideoSizePolicy
 import com.mingjw.camera.core.combo.ComboCatalog
 import com.mingjw.camera.core.combo.ComboShape
@@ -69,6 +72,10 @@ class SelectorActivity : AppCompatActivity() {
     private lateinit var txtSupport: TextView
     private lateinit var btnOpen: Button
 
+    private lateinit var prefs: SelectionPrefs
+    /** Saved selection being re-applied to the freshly built spinners; consulted by the default-seeding helpers. */
+    private var pendingRestore: RestorePlan? = null
+
     private var cameraIds: List<String> = emptyList()
     private var catalog: Catalog? = null
     private var rows: List<StreamRow> = emptyList()
@@ -99,6 +106,7 @@ class SelectorActivity : AppCompatActivity() {
         }
         cameraManager = getSystemService(Context.CAMERA_SERVICE) as CameraManager
         supportQuery = SessionSupportQuery(cameraManager)
+        prefs = SelectionPrefs(this)
 
         spinnerCameraId = findViewById(R.id.spinner_camera_id)
         txtDeviceSetup = findViewById(R.id.txt_device_setup)
@@ -167,6 +175,7 @@ class SelectorActivity : AppCompatActivity() {
             "ID: $id ($facing, $level)"
         }
         spinnerCameraId.adapter = adapterOf(labels)
+        prefs.lastCameraId?.let { id -> cameraIds.indexOf(id).takeIf { it >= 0 }?.let { spinnerCameraId.setSelection(it) } }
         spinnerCameraId.onItemSelectedListener = onSelected { loadCatalog(cameraIds[it]) }
     }
 
@@ -197,7 +206,10 @@ class SelectorActivity : AppCompatActivity() {
         }
 
         spinnerShape.adapter = adapterOf(cat.shapes.map { it.label() })
-        spinnerShape.onItemSelectedListener = onSelected { buildRows(cat.shapes[it]) }
+        spinnerShape.onItemSelectedListener = onSelected { pos ->
+            if (pendingRestore?.shapeIndex != pos) pendingRestore = null // user moved away from the saved shape
+            buildRows(cat.shapes[pos])
+        }
 
         spinnerFps.adapter = adapterOf(cat.fpsRanges.map { it.toString() })
         spinnerFps.onItemSelectedListener = onSelected { onAnyChange() }
@@ -218,7 +230,37 @@ class SelectorActivity : AppCompatActivity() {
         switchStabilized.isEnabled = cat.stabilizationModes.size > 1
         switchStabilized.setOnCheckedChangeListener { _, _ -> applyDefaultStabilization(); onAnyChange() }
 
-        buildRows(cat.shapes[0])
+        // Bring back the last selection for this camera; anything the HAL no longer offers keeps its default.
+        val cameraId = cameraIds.getOrNull(spinnerCameraId.selectedItemPosition)
+        val plan = cameraId?.let { prefs.load(it) }?.let { SelectionRestore.plan(cat, it.combo, it.videoSize) }
+        pendingRestore = plan
+        if (plan != null) {
+            plan.fpsIndex?.let { spinnerFps.setSelection(it) }
+            plan.videoSizeIndex?.let { spinnerVideoSize.setSelection(it) }
+            plan.profileIndex?.let { spinnerDynamicRange.setSelection(it) }
+            switchStabilized.isChecked = (plan.stabIndex ?: 0) != 0
+            spinnerShape.setSelection(plan.shapeIndex)
+            // Deferred spinner callbacks settle within a layout pass; after that, defaults behave normally again.
+            ui.postDelayed({ pendingRestore = null }, 1500)
+            buildRows(cat.shapes[plan.shapeIndex])
+        } else {
+            buildRows(cat.shapes[0])
+        }
+    }
+
+    /** Re-applies the saved per-stream choices + stabilization after the rows for the saved shape were built. */
+    private fun applyPendingRestore(shape: ComboShape) {
+        val cat = catalog ?: return
+        val plan = pendingRestore ?: return
+        if (cat.shapes.indexOf(shape) != plan.shapeIndex) return
+        rows.forEachIndexed { i, r ->
+            val s = plan.streams.getOrNull(i) ?: return@forEachIndexed
+            s.sizeIndex?.let { r.size.setSelection(it) }
+            r.consumers.indexOf(s.consumer).takeIf { it >= 0 }?.let { r.consumer.setSelection(it) }
+            s.useCaseIndex?.let { r.useCase.setSelection(it) }
+            r.hlg10.isChecked = r.hlg10.isEnabled && s.hlg10
+        }
+        plan.stabIndex?.let { spinnerStabilization.setSelection(it) }
     }
 
     private fun buildRows(shape: ComboShape) {
@@ -253,6 +295,7 @@ class SelectorActivity : AppCompatActivity() {
         }
         refreshHlgEnabled()
         applyDefaultStabilization()
+        applyPendingRestore(shape)
         onAnyChange()
     }
 
@@ -280,6 +323,12 @@ class SelectorActivity : AppCompatActivity() {
     private fun applyDefaultHlg10() {
         val cat = catalog ?: return
         val shape = cat.shapes.getOrNull(spinnerShape.selectedItemPosition) ?: return
+        pendingRestore?.let { p ->
+            if (p.shapeIndex == spinnerShape.selectedItemPosition) {
+                rows.forEachIndexed { i, r -> r.hlg10.isChecked = r.hlg10.isEnabled && (p.streams.getOrNull(i)?.hlg10 ?: false) }
+                return
+            }
+        }
         val d = StreamRoleAssigner.assignDefaults(shape, wantHlg10(), switchStabilized.isChecked)
         rows.forEachIndexed { i, r ->
             r.hlg10.isChecked = r.hlg10.isEnabled && (d.streams.getOrNull(i)?.hlg10 ?: false)
@@ -289,6 +338,12 @@ class SelectorActivity : AppCompatActivity() {
     private fun applyDefaultStabilization() {
         val cat = catalog ?: return
         val shape = cat.shapes.getOrNull(spinnerShape.selectedItemPosition) ?: return
+        pendingRestore?.let { p ->
+            if (p.shapeIndex == spinnerShape.selectedItemPosition && p.stabIndex != null) {
+                spinnerStabilization.setSelection(p.stabIndex)
+                return
+            }
+        }
         val d = StreamRoleAssigner.assignDefaults(shape, wantHlg10(), switchStabilized.isChecked)
         val idx = cat.stabilizationModes.indexOf(d.stabilizationMode)
         spinnerStabilization.setSelection(if (idx >= 0) idx else 0)
@@ -360,6 +415,8 @@ class SelectorActivity : AppCompatActivity() {
 
     private fun openCamera() {
         val combo = currentCombo ?: return
+        val videoSize = catalog?.recorderSizes?.getOrNull(spinnerVideoSize.selectedItemPosition)
+        prefs.save(combo, videoSize)
         startActivity(Intent(this, MainActivity::class.java).apply {
             putExtra("camera_id", combo.cameraId)
             putExtra("combo_spec", combo.toSpecString())
