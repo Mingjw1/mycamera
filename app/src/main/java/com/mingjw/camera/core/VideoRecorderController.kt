@@ -3,6 +3,7 @@ package com.mingjw.camera.core
 import android.Manifest
 import android.app.Activity
 import android.content.pm.PackageManager
+import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaRecorder
 import android.os.Build
@@ -13,30 +14,51 @@ import android.view.Surface
 import android.widget.Toast
 import androidx.core.app.ActivityCompat
 import java.io.File
+import java.util.Locale
+import java.util.concurrent.Executors
 
+/**
+ * Owns the MediaRecorder and a persistent encoder input Surface.
+ *
+ * The camera session targets [activeSurface], which is a MediaCodec persistent input surface:
+ * it stays valid across recorder instances, so after stop() a fresh recorder is prepared on the
+ * same Surface in the background and the session never has to be rebuilt. start()/stop()/reset()
+ * and the copy into MediaStore all run off the main thread; only state callbacks touch the UI.
+ */
 class VideoRecorderController(
     private val activity: Activity,
     private val mediaRepo: MediaRepository,
     private val onRecordingStateChanged: (isRecording: Boolean) -> Unit,
     private val onVideoSaved: () -> Unit
 ) {
-    var isRecording = false
+    @Volatile var isRecording = false
         private set
-    var mediaRecorder: MediaRecorder? = null
+    @Volatile var mediaRecorder: MediaRecorder? = null
         private set
+    /** SystemClock-free wall clock of the current take (System.currentTimeMillis), 0 when idle. */
+    @Volatile var recordingStartMillis = 0L
+        private set
+
+    private data class PrepareParams(val size: Size, val fps: Int, val hlg10: Boolean)
+
+    @Volatile private var lastPrepare: PrepareParams? = null
+    @Volatile private var busy = false
     private var videoFile: File? = null
+    private val io = Executors.newSingleThreadExecutor()
+    private var persistentSurface: Surface? = null
+
+    /** Session target for the VIDEO stream. Non-null once a recorder has been prepared. */
+    val activeSurface: Surface? get() = if (mediaRecorder != null) persistentSurface else null
 
     fun toggleRecording() {
-        if (isRecording) {
-            stopRecording()
-        } else {
-            startRecording()
-        }
+        if (busy) return // stop/re-prepare still running in the background
+        if (isRecording) stopRecording() else startRecording()
     }
 
     /**
-     * Prepares a recorder for [videoSize] at [fps]. Returns false (after a Toast) if the encoder
-     * refuses the configuration, e.g. HEVC Main10 unavailable when [hlg10] is requested.
+     * Prepares a recorder for [videoSize] at [fps] on the persistent input Surface. Returns false
+     * (after a Toast) if the encoder refuses the configuration, e.g. HEVC Main10 unavailable when
+     * [hlg10] is requested. Safe to call from any thread.
      */
     fun prepareMediaRecorder(videoSize: Size?, fps: Int = 30, hlg10: Boolean = false): Boolean {
         if (videoSize == null) return false
@@ -52,6 +74,7 @@ class VideoRecorderController(
         videoFile = File(activity.getExternalFilesDir(Environment.DIRECTORY_MOVIES), "VID_${System.currentTimeMillis()}.mp4")
         mediaRecorder?.release()
         mediaRecorder = null
+        val surface = persistentSurface ?: MediaCodec.createPersistentInputSurface().also { persistentSurface = it }
 
         return try {
             @Suppress("DEPRECATION")
@@ -60,6 +83,7 @@ class VideoRecorderController(
             recorder.apply {
                 setAudioSource(MediaRecorder.AudioSource.MIC)
                 setVideoSource(MediaRecorder.VideoSource.SURFACE)
+                setInputSurface(surface)
                 setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
                 setOutputFile(videoFile!!.absolutePath)
                 setVideoEncodingBitRate(bitRateFor(videoSize.width, videoSize.height, fps))
@@ -77,6 +101,7 @@ class VideoRecorderController(
                 setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
                 prepare()
             }
+            lastPrepare = PrepareParams(videoSize, fps, hlg10)
             true
         } catch (e: Exception) {
             Log.e("VideoRecorderController", "MediaRecorder prepare failed (${videoSize.width}x${videoSize.height}@$fps hlg10=$hlg10)", e)
@@ -95,47 +120,78 @@ class VideoRecorderController(
             val raw = width.toLong() * height.toLong() * fps.toLong() / 10L
             return raw.coerceIn(4_000_000L, 100_000_000L).toInt()
         }
+
+        /** "mm:ss", or "h:mm:ss" once an hour is reached. Negative input reads as zero. */
+        fun formatElapsed(elapsedMillis: Long): String {
+            val total = (elapsedMillis / 1000L).coerceAtLeast(0L)
+            val h = total / 3600L
+            val m = (total % 3600L) / 60L
+            val s = total % 60L
+            return if (h > 0) String.format(Locale.US, "%d:%02d:%02d", h, m, s)
+            else String.format(Locale.US, "%02d:%02d", m, s)
+        }
     }
 
+    /** UI thread. Flips state immediately; the blocking MediaRecorder.start() runs in the background. */
     private fun startRecording() {
         val recorder = mediaRecorder
         if (recorder == null) {
             // Combo mode may have fallen back to an off-screen VIDEO target; never fake a recording.
             Log.w("VideoRecorderController", "startRecording: no MediaRecorder prepared")
-            activity.runOnUiThread {
-                Toast.makeText(activity, "No recorder prepared for this combination", Toast.LENGTH_SHORT).show()
-            }
+            Toast.makeText(activity, "No recorder prepared for this combination", Toast.LENGTH_SHORT).show()
             return
         }
-        try {
-            recorder.start()
-            isRecording = true
-            onRecordingStateChanged(true)
-        } catch (e: Exception) {
-            Log.e("VideoRecorderController", "Record start failed", e)
+        isRecording = true
+        recordingStartMillis = System.currentTimeMillis()
+        onRecordingStateChanged(true)
+        io.execute {
+            try {
+                recorder.start()
+            } catch (e: Exception) {
+                Log.e("VideoRecorderController", "Record start failed", e)
+                activity.runOnUiThread {
+                    isRecording = false
+                    recordingStartMillis = 0L
+                    onRecordingStateChanged(false)
+                    Toast.makeText(activity, "Record start failed: ${e.message}", Toast.LENGTH_SHORT).show()
+                }
+            }
         }
     }
 
+    /**
+     * UI thread. Flips state immediately; stop/release, re-prepare on the same persistent Surface
+     * (so the camera session keeps its target) and the MediaStore copy all run in the background.
+     */
     private fun stopRecording() {
         isRecording = false
+        recordingStartMillis = 0L
         onRecordingStateChanged(false)
-        try {
-            mediaRecorder?.stop()
-            mediaRecorder?.reset()
-            videoFile?.let { file ->
-                mediaRepo.saveVideo(file) {
-                    activity.runOnUiThread {
-                        onVideoSaved()
-                    }
-                }
+        val recorder = mediaRecorder ?: return
+        val file = videoFile
+        val params = lastPrepare
+        busy = true
+        mediaRecorder = null
+        io.execute {
+            try {
+                recorder.stop()
+            } catch (e: Exception) {
+                Log.e("VideoRecorderController", "Record stop failed (no frames?)", e)
             }
-        } catch (e: Exception) {
-            Log.e("VideoRecorderController", "Record stop failed", e)
+            try { recorder.release() } catch (_: Exception) {}
+            if (params != null) prepareMediaRecorder(params.size, params.fps, params.hlg10)
+            busy = false
+            file?.let { f ->
+                mediaRepo.saveVideo(f) { activity.runOnUiThread { onVideoSaved() } }
+            }
         }
     }
 
     fun release() {
+        io.shutdown()
         mediaRecorder?.release()
         mediaRecorder = null
+        persistentSurface?.release()
+        persistentSurface = null
     }
 }

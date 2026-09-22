@@ -34,6 +34,19 @@
             android:layout_height="1dp"
             android:layout_weight="1" />
 
+        <!-- Recording timer: "● 00:12", visible only while recording -->
+        <TextView
+            android:id="@+id/txt_record_time"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginEnd="16dp"
+            android:text="● 00:00"
+            android:textColor="#FF3333"
+            android:textSize="14sp"
+            android:textStyle="bold"
+            android:fontFamily="monospace"
+            android:visibility="gone" />
+
         <TextView
             android:id="@+id/txt_resolution_info"
             android:layout_width="wrap_content"

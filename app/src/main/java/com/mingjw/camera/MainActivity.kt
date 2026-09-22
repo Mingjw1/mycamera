@@ -46,6 +46,7 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
     private lateinit var zoomSeekBar: SeekBar
     private lateinit var txtZoomValue: TextView
     private lateinit var txtResInfo: TextView
+    private lateinit var txtRecordTime: TextView
     private lateinit var txtHalMetadata: TextView
     private lateinit var hudPanel: android.view.View
     private lateinit var txtHudCombo: TextView
@@ -104,6 +105,7 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
         zoomSeekBar = findViewById(R.id.zoom_seekbar)
         txtZoomValue = findViewById(R.id.txt_zoom_value)
         txtResInfo = findViewById(R.id.txt_resolution_info)
+        txtRecordTime = findViewById(R.id.txt_record_time)
         txtHalMetadata = findViewById(R.id.txt_hal_metadata)
         hudPanel = findViewById(R.id.hud_panel)
         txtHudCombo = findViewById(R.id.txt_hud_combo)
@@ -123,12 +125,19 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
             mediaRepo = mediaRepo,
             onRecordingStateChanged = { recording ->
                 updateShutterButton(recording)
+                if (recording) {
+                    txtRecordTime.visibility = android.view.View.VISIBLE
+                    txtRecordTime.removeCallbacks(recordTicker)
+                    txtRecordTime.post(recordTicker)
+                } else {
+                    txtRecordTime.removeCallbacks(recordTicker)
+                    txtRecordTime.visibility = android.view.View.GONE
+                }
             },
             onVideoSaved = {
-                // Prepare the next take. In combo mode the recorder Surface must be part of the session,
-                // so rebuild the whole session instead of preparing a recorder the session cannot see.
-                if (launchManager.featureCombo != null) closeAndReopen()
-                else recorderController.prepareMediaRecorder(cameraEngine.streamManager.getVideoSize())
+                // The controller has already re-prepared a recorder on the same persistent Surface,
+                // so the session stays as it is — nothing to rebuild here.
+                Log.d("MainActivity", "video saved to gallery")
             }
         )
 
@@ -237,6 +246,16 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
         }
 
         setupZoomControls()
+    }
+
+    /** Once a second while recording: "● mm:ss" in the top bar. */
+    private val recordTicker = object : Runnable {
+        override fun run() {
+            val start = recorderController.recordingStartMillis
+            if (start == 0L) return
+            txtRecordTime.text = "● " + VideoRecorderController.formatElapsed(System.currentTimeMillis() - start)
+            txtRecordTime.postDelayed(this, 1000L)
+        }
     }
 
     /** Edge-to-edge (targetSdk 35+): keep the top bar below the status bar and the controls above the navigation bar. */
@@ -467,7 +486,7 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
         val isHandledByBypass = streamConfigurator.dispatchConfiguration(
             characteristics = characteristics,
             overrideStreamCombo = launchManager.streamCombo,
-            mediaRecorderSurface = recorderController.mediaRecorder?.surface
+            mediaRecorderSurface = recorderController.activeSurface
         )
         if (isHandledByBypass) {
             Log.d("MainActivity", "onCameraOpened: Handled by custom single-stream configurator. Bypassing UI setup.")
@@ -495,7 +514,7 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
             overrideStreamCombo = launchManager.streamCombo,
             previewSurface = surface,
             isPhotoMode = (currentMode == CameraMode.PHOTO),
-            mediaRecorderSurface = recorderController.mediaRecorder?.surface
+            mediaRecorderSurface = recorderController.activeSurface
         )
     }
 

@@ -113,7 +113,8 @@ class StreamConfigurator(
                         } else {
                             recorderUsed = true
                             val ok = recorder.prepareMediaRecorder(size, combo.fpsRange.upper, spec.hlg10)
-                            val recorderSurface = if (ok) recorder.mediaRecorder?.surface else null
+                            // Persistent input Surface: survives stop()/re-prepare, so the session is never rebuilt per take.
+                            val recorderSurface = if (ok) recorder.activeSurface else null
                             if (recorderSurface != null) {
                                 recorderSurface
                             } else {
