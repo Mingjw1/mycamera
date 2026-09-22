@@ -6,11 +6,19 @@ import android.graphics.SurfaceTexture
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.params.StreamConfigurationMap
 import android.media.ImageReader
+import android.media.MediaCodecInfo
+import android.media.MediaCodecList
+import android.media.MediaFormat
 import android.media.MediaRecorder
 import android.os.Handler
+import android.util.Log
 import android.util.Size
 import android.view.Surface
+import com.mingjw.camera.core.combo.Dim
 import com.mingjw.camera.core.combo.StreamRole
+import com.mingjw.camera.core.combo.VideoSizePolicy
+import com.mingjw.camera.core.combo.toDim
+import com.mingjw.camera.core.combo.toSize
 import java.util.*
 
 class StreamManager(private val context: Context?) {
@@ -64,13 +72,27 @@ class StreamManager(private val context: Context?) {
             captureSize = findOptimalSize(captureSizes, ratio, 4032) // Typical 12MP
         }
 
-        // 3. Video (MediaRecorder)
+        // 3. Video (MediaRecorder) — camera output sizes are not encoder sizes; the HAL may list
+        // 3264x2448 while the H.264 encoder rejects it at prepare(), so filter by encoder capability.
         if (overrideVideoSize != null) {
             videoSize = overrideVideoSize
         } else {
             val videoSizes = map.getOutputSizes(MediaRecorder::class.java) ?: map.getOutputSizes(android.graphics.SurfaceTexture::class.java)
-            videoSize = findOptimalSize(videoSizes, ratio, 3840) // Target 4K
+            val chosen = VideoSizePolicy.choose(videoSizes.map { it.toDim() }, ratio, 3840) { isEncodable(it) }
+            videoSize = chosen?.toSize() ?: findOptimalSize(videoSizes, ratio, 3840)
+            Log.d("StreamManager", "video size: ${videoSize} (encoder-checked=${chosen != null})")
         }
+    }
+
+    private val avcCapabilities: MediaCodecInfo.VideoCapabilities? by lazy {
+        MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
+            .firstOrNull { it.isEncoder && it.supportedTypes.any { t -> t.equals(MediaFormat.MIMETYPE_VIDEO_AVC, ignoreCase = true) } }
+            ?.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC)?.videoCapabilities
+    }
+
+    private fun isEncodable(size: Dim): Boolean {
+        val caps = avcCapabilities ?: return true // no encoder info → don't filter
+        return caps.isSizeSupported(size.width, size.height)
     }
 
     private fun findOptimalSize(sizes: Array<Size>, ratio: Double, maxWidth: Int): Size {

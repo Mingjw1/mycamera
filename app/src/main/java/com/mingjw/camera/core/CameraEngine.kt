@@ -12,6 +12,7 @@ import android.util.Size
 import android.view.Surface
 import androidx.core.app.ActivityCompat
 import com.mingjw.camera.core.combo.FeatureCombo
+import com.mingjw.camera.core.combo.JpegOrientation
 import com.mingjw.camera.core.combo.OutputConfigFactory
 import com.mingjw.camera.core.combo.StreamRole
 import com.mingjw.camera.core.combo.StreamSpec
@@ -282,10 +283,11 @@ class CameraEngine(private val context: Context, private val backgroundHandler: 
             val builder = camera.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE)
             builder.addTarget(captureSurface)
             
-            // Fix rotation
+            // Fix rotation (reference algorithm from the SENSOR_ORIENTATION docs)
             val sensorOrientation = characteristics.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 0
-            val deviceRotation = getDeviceRotation()
-            val jpegOrientation = (sensorOrientation + deviceRotation + 270) % 360
+            val frontFacing = characteristics.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_FRONT
+            val jpegOrientation = JpegOrientation.compute(sensorOrientation, getDeviceRotation(), frontFacing)
+            Log.d("CameraEngine", "takePicture: sensor=$sensorOrientation display=${getDeviceRotation()} front=$frontFacing → JPEG_ORIENTATION=$jpegOrientation")
             builder.set(CaptureRequest.JPEG_ORIENTATION, jpegOrientation)
             
             zoomController.applyZoom(zoomController.getGlobalZoom(), builder, camera.id)
