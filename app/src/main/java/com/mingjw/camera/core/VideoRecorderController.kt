@@ -42,8 +42,10 @@ class VideoRecorderController(
         if (videoSize == null) return false
         val hasAudioPermission = ActivityCompat.checkSelfPermission(activity, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         if (!hasAudioPermission) {
-            ActivityCompat.requestPermissions(activity, arrayOf(Manifest.permission.RECORD_AUDIO), 102)
-            Toast.makeText(activity, "RECORD_AUDIO permission is required for video recording.", Toast.LENGTH_LONG).show()
+            activity.runOnUiThread {
+                ActivityCompat.requestPermissions(activity, arrayOf(Manifest.permission.RECORD_AUDIO), 102)
+                Toast.makeText(activity, "RECORD_AUDIO permission is required for video recording.", Toast.LENGTH_LONG).show()
+            }
             return false
         }
 
@@ -78,7 +80,9 @@ class VideoRecorderController(
             true
         } catch (e: Exception) {
             Log.e("VideoRecorderController", "MediaRecorder prepare failed (${videoSize.width}x${videoSize.height}@$fps hlg10=$hlg10)", e)
-            Toast.makeText(activity, "Recorder prepare failed: ${e.message}", Toast.LENGTH_LONG).show()
+            activity.runOnUiThread {
+                Toast.makeText(activity, "Recorder prepare failed: ${e.message}", Toast.LENGTH_LONG).show()
+            }
             mediaRecorder?.release()
             mediaRecorder = null
             false
