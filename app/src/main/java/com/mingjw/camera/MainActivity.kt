@@ -111,6 +111,14 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
         txtHudCombo = findViewById(R.id.txt_hud_combo)
         txtHudFps = findViewById(R.id.txt_hud_fps)
         txtHudStatus = findViewById(R.id.txt_hud_status)
+        // Placeholder gallery icon is white; the tint is dropped once a real thumbnail is shown.
+        imgThumbnail.imageTintList = android.content.res.ColorStateList.valueOf(android.graphics.Color.WHITE)
+    }
+
+    /** UI thread. Replaces the placeholder icon with a real (untinted) thumbnail. */
+    private fun showThumbnail(bitmap: android.graphics.Bitmap) {
+        imgThumbnail.imageTintList = null
+        imgThumbnail.setImageBitmap(bitmap)
     }
 
     private lateinit var vtsSessionTester: VtsSessionStressTester
@@ -141,10 +149,11 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
                     txtRecordTime.visibility = android.view.View.GONE
                 }
             },
-            onVideoSaved = {
+            onVideoSaved = { thumbnail ->
                 // The controller has already re-prepared a recorder on the same persistent Surface,
-                // so the session stays as it is — nothing to rebuild here.
-                Log.d("MainActivity", "video saved to gallery")
+                // so the session stays as it is — only the gallery button needs updating.
+                Log.d("MainActivity", "video saved to gallery, thumbnail=${thumbnail != null}")
+                thumbnail?.let { showThumbnail(it) }
             }
         )
         recorderController.orientationHintProvider = { cameraEngine.currentCaptureOrientation() }
@@ -368,7 +377,7 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
                 val image = reader.acquireLatestImage() ?: return@setRoleImageListener
                 val bytes = ImageUtils.imageToByteArray(image)
                 image.close()
-                mediaRepo.saveImage(bytes) { bitmap -> runOnUiThread { imgThumbnail.setImageBitmap(bitmap) } }
+                mediaRepo.saveImage(bytes) { bitmap -> runOnUiThread { showThumbnail(bitmap) } }
             }
             cameraEngine.takePicture(surface)
             return
@@ -379,7 +388,7 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
             image.close()
             
             mediaRepo.saveImage(bytes) { bitmap ->
-                runOnUiThread { imgThumbnail.setImageBitmap(bitmap) }
+                runOnUiThread { showThumbnail(bitmap) }
             }
         }
         cameraEngine.takePicture(captureSurface)

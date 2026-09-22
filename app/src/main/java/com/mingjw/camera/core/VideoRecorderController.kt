@@ -3,6 +3,7 @@ package com.mingjw.camera.core
 import android.Manifest
 import android.app.Activity
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaRecorder
@@ -29,7 +30,8 @@ class VideoRecorderController(
     private val activity: Activity,
     private val mediaRepo: MediaRepository,
     private val onRecordingStateChanged: (isRecording: Boolean) -> Unit,
-    private val onVideoSaved: () -> Unit
+    /** Called on the UI thread once the take is in the gallery; [thumbnail] is its first frame, if one could be extracted. */
+    private val onVideoSaved: (thumbnail: Bitmap?) -> Unit
 ) {
     @Volatile var isRecording = false
         private set
@@ -196,7 +198,7 @@ class VideoRecorderController(
             if (params != null) prepareMediaRecorder(params.size, params.fps, params.hlg10)
             busy = false
             file?.let { f ->
-                mediaRepo.saveVideo(f) { activity.runOnUiThread { onVideoSaved() } }
+                mediaRepo.saveVideo(f) { thumbnail -> activity.runOnUiThread { onVideoSaved(thumbnail) } }
             }
         }
     }

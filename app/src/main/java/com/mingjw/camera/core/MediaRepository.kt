@@ -4,12 +4,15 @@ import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.util.Log
+import java.io.ByteArrayInputStream
 import java.io.File
 
 /**
@@ -43,14 +46,41 @@ class MediaRepository(private val context: Context) {
                     context.contentResolver.update(it, values, null, null)
                 }
                 
-                // Decode bitmap for thumbnail
-                val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                callback(bitmap)
+                callback(decodeThumbnail(bytes))
             } catch (e: Exception) {
                 Log.e("MediaRepository", "Image save failed", e)
             }
         }
     }
+
+    /**
+     * Small, upright thumbnail: downsampled via ThumbnailPolicy (a 12 MP JPEG must not become a
+     * 50 MB bitmap for a 52 dp button) and rotated per the JPEG's EXIF orientation, since HALs
+     * may honour JPEG_ORIENTATION with metadata rather than by rotating pixels.
+     */
+    private fun decodeThumbnail(bytes: ByteArray): Bitmap {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        val opts = BitmapFactory.Options().apply {
+            inSampleSize = ThumbnailPolicy.sampleSizeFor(bounds.outWidth, bounds.outHeight, THUMBNAIL_MAX_SIDE)
+        }
+        val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+        val rotation = try {
+            when (ExifInterface(ByteArrayInputStream(bytes)).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
+                ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+                ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+                ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+                else -> 0f
+            }
+        } catch (e: Exception) {
+            0f
+        }
+        if (rotation == 0f) return bitmap
+        val m = Matrix().apply { postRotate(rotation) }
+        return Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, m, true)
+    }
+
+    private companion object { const val THUMBNAIL_MAX_SIDE = 512 }
 
     /**
      * Moves video from private temp file to Gallery.

@@ -202,8 +202,8 @@
                 android:src="@android:drawable/ic_menu_gallery"
                 app:layout_constraintBottom_toBottomOf="parent"
                 app:layout_constraintStart_toStartOf="parent"
-                app:layout_constraintTop_toTopOf="parent"
-                app:tint="#FFFFFF" />
+                app:layout_constraintTop_toTopOf="parent" />
+            <!-- No app:tint here: it would paint real thumbnails solid white. The placeholder icon is tinted in code. -->
 
             <ImageButton
                 android:id="@+id/btn_shutter"
