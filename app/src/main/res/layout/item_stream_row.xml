@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="vertical"
+    android:paddingVertical="6dp">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        android:gravity="center_vertical">
+
+        <TextView
+            android:id="@+id/txt_stream_label"
+            android:layout_width="72dp"
+            android:layout_height="wrap_content"
+            android:text="#0 PRIV"
+            android:textColor="#FFCC00"
+            android:textStyle="bold"
+            android:textSize="13sp"
+            android:fontFamily="monospace" />
+
+        <Spinner
+            android:id="@+id/spinner_size"
+            android:layout_width="0dp"
+            android:layout_weight="1"
+            android:layout_height="44dp"
+            android:backgroundTint="#FFFFFF" />
+
+        <CheckBox
+            android:id="@+id/chk_hlg10"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="HLG10"
+            android:textColor="#FFFFFF"
+            android:textSize="12sp"
+            android:buttonTint="#FFCC00" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        android:paddingStart="72dp">
+
+        <Spinner
+            android:id="@+id/spinner_consumer"
+            android:layout_width="0dp"
+            android:layout_weight="1"
+            android:layout_height="44dp"
+            android:backgroundTint="#FFFFFF" />
+
+        <Spinner
+            android:id="@+id/spinner_use_case"
+            android:layout_width="0dp"
+            android:layout_weight="1"
+            android:layout_height="44dp"
+            android:backgroundTint="#FFFFFF" />
+    </LinearLayout>
+</LinearLayout>

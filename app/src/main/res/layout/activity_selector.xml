@@ -1,0 +1,132 @@
+<?xml version="1.0" encoding="utf-8"?>
+<androidx.constraintlayout.widget.ConstraintLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="#121212">
+
+    <ScrollView
+        android:id="@+id/scroll"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:fillViewport="true"
+        app:layout_constraintTop_toTopOf="parent"
+        app:layout_constraintBottom_toTopOf="@id/result_bar">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:padding="20dp">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal"
+                android:gravity="center_vertical"
+                android:layout_marginTop="12dp">
+
+                <TextView
+                    android:layout_width="0dp"
+                    android:layout_weight="1"
+                    android:layout_height="wrap_content"
+                    android:text="Feature Combination"
+                    android:textColor="#FFFFFF"
+                    android:textSize="24sp"
+                    android:textStyle="bold" />
+
+                <ImageButton
+                    android:id="@+id/btn_legacy"
+                    android:layout_width="44dp"
+                    android:layout_height="44dp"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:src="@android:drawable/ic_menu_more"
+                    android:contentDescription="Legacy setup"
+                    app:tint="#FFFFFF" />
+            </LinearLayout>
+
+            <!-- Camera -->
+            <TextView style="@style/ComboSectionLabel" android:text="Camera" />
+            <Spinner android:id="@+id/spinner_camera_id" style="@style/ComboSpinner" />
+            <TextView
+                android:id="@+id/txt_device_setup"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="CameraDeviceSetup: —"
+                android:textColor="#AAAAAA"
+                android:textSize="11sp"
+                android:fontFamily="monospace" />
+
+            <!-- Stream combination -->
+            <TextView style="@style/ComboSectionLabel" android:text="Stream combination (HAL mandatory tables)" />
+            <Spinner android:id="@+id/spinner_shape" style="@style/ComboSpinner" />
+
+            <!-- Streams -->
+            <TextView style="@style/ComboSectionLabel" android:text="Streams" />
+            <LinearLayout
+                android:id="@+id/stream_rows"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical" />
+
+            <!-- FPS -->
+            <TextView style="@style/ComboSectionLabel" android:text="AE target FPS range" />
+            <Spinner android:id="@+id/spinner_fps" style="@style/ComboSpinner" />
+
+            <!-- HDR -->
+            <TextView style="@style/ComboSectionLabel" android:text="Dynamic range profile" />
+            <Spinner android:id="@+id/spinner_dynamic_range" style="@style/ComboSpinner" />
+
+            <!-- Stabilization -->
+            <TextView style="@style/ComboSectionLabel" android:text="Stabilization" />
+            <Switch
+                android:id="@+id/switch_stabilized"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="Stabilized (ITS default mode)"
+                android:textColor="#FFFFFF" />
+            <Spinner android:id="@+id/spinner_stabilization" style="@style/ComboSpinner" />
+        </LinearLayout>
+    </ScrollView>
+
+    <!-- Pinned result bar -->
+    <LinearLayout
+        android:id="@+id/result_bar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:background="#1E1E1E"
+        android:padding="16dp"
+        app:layout_constraintBottom_toBottomOf="parent">
+
+        <TextView
+            android:id="@+id/txt_combo_string"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="—"
+            android:textColor="#FFFFFF"
+            android:textSize="12sp"
+            android:fontFamily="monospace" />
+
+        <TextView
+            android:id="@+id/txt_support"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:text="HAL claims support: —"
+            android:textColor="#AAAAAA"
+            android:textSize="13sp"
+            android:textStyle="bold"
+            android:fontFamily="monospace" />
+
+        <Button
+            android:id="@+id/btn_open_camera"
+            android:layout_width="match_parent"
+            android:layout_height="52dp"
+            android:layout_marginTop="10dp"
+            android:text="OPEN CAMERA"
+            android:textColor="#000000"
+            android:backgroundTint="#FFCC00"
+            android:textStyle="bold" />
+    </LinearLayout>
+</androidx.constraintlayout.widget.ConstraintLayout>

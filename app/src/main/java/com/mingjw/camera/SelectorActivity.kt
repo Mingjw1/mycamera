@@ -1,0 +1,367 @@
+package com.mingjw.camera
+
+import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.ImageFormat
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
+import android.hardware.camera2.CameraMetadata
+import android.hardware.camera2.params.DynamicRangeProfiles
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.view.LayoutInflater
+import android.view.View
+import android.widget.AdapterView
+import android.widget.ArrayAdapter
+import android.widget.Button
+import android.widget.CheckBox
+import android.widget.ImageButton
+import android.widget.LinearLayout
+import android.widget.Spinner
+import android.widget.Switch
+import android.widget.TextView
+import android.widget.Toast
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
+import com.mingjw.camera.core.combo.Catalog
+import com.mingjw.camera.core.combo.ComboCatalog
+import com.mingjw.camera.core.combo.ComboShape
+import com.mingjw.camera.core.combo.ConsumerType
+import com.mingjw.camera.core.combo.FeatureCombo
+import com.mingjw.camera.core.combo.Formats
+import com.mingjw.camera.core.combo.SessionSupportQuery
+import com.mingjw.camera.core.combo.StreamRoleAssigner
+import com.mingjw.camera.core.combo.StreamSpec
+import com.mingjw.camera.core.combo.SupportResult
+import java.util.concurrent.Executors
+
+/**
+ * Compliance-mode selector: every option is read from the HAL via ComboCatalog, and the chosen
+ * FeatureCombo is checked with CameraDeviceSetup before MainActivity runs it.
+ */
+class SelectorActivity : AppCompatActivity() {
+
+    private lateinit var cameraManager: CameraManager
+    private lateinit var supportQuery: SessionSupportQuery
+    private val io = Executors.newSingleThreadExecutor()
+    private val ui = Handler(Looper.getMainLooper())
+
+    private lateinit var spinnerCameraId: Spinner
+    private lateinit var txtDeviceSetup: TextView
+    private lateinit var spinnerShape: Spinner
+    private lateinit var streamRows: LinearLayout
+    private lateinit var spinnerFps: Spinner
+    private lateinit var spinnerDynamicRange: Spinner
+    private lateinit var switchStabilized: Switch
+    private lateinit var spinnerStabilization: Spinner
+    private lateinit var txtComboString: TextView
+    private lateinit var txtSupport: TextView
+    private lateinit var btnOpen: Button
+
+    private var cameraIds: List<String> = emptyList()
+    private var catalog: Catalog? = null
+    private var rows: List<StreamRow> = emptyList()
+    private var currentCombo: FeatureCombo? = null
+    private var lastResult: SupportResult? = null
+    private var querySeq = 0
+    private val queryRunnable = Runnable { runSupportQuery() }
+
+    private class StreamRow(val view: View, val format: Int, val is10BitCapable: Boolean) {
+        val size: Spinner = view.findViewById(R.id.spinner_size)
+        val consumer: Spinner = view.findViewById(R.id.spinner_consumer)
+        val useCase: Spinner = view.findViewById(R.id.spinner_use_case)
+        val hlg10: CheckBox = view.findViewById(R.id.chk_hlg10)
+        var sizes: List<com.mingjw.camera.core.combo.Dim> = emptyList()
+        var consumers: List<ConsumerType> = emptyList()
+        var useCases: List<Long> = emptyList()
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContentView(R.layout.activity_selector)
+        cameraManager = getSystemService(Context.CAMERA_SERVICE) as CameraManager
+        supportQuery = SessionSupportQuery(cameraManager)
+
+        spinnerCameraId = findViewById(R.id.spinner_camera_id)
+        txtDeviceSetup = findViewById(R.id.txt_device_setup)
+        spinnerShape = findViewById(R.id.spinner_shape)
+        streamRows = findViewById(R.id.stream_rows)
+        spinnerFps = findViewById(R.id.spinner_fps)
+        spinnerDynamicRange = findViewById(R.id.spinner_dynamic_range)
+        switchStabilized = findViewById(R.id.switch_stabilized)
+        spinnerStabilization = findViewById(R.id.spinner_stabilization)
+        txtComboString = findViewById(R.id.txt_combo_string)
+        txtSupport = findViewById(R.id.txt_support)
+        btnOpen = findViewById(R.id.btn_open_camera)
+
+        findViewById<ImageButton>(R.id.btn_legacy).setOnClickListener {
+            startActivity(Intent(this, LegacySelectorActivity::class.java))
+        }
+        btnOpen.setOnClickListener { openCamera() }
+        btnOpen.setOnLongClickListener {
+            currentCombo?.let {
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("combo", it.toItsString()))
+                Toast.makeText(this, "Copied: ${it.toItsString()}", Toast.LENGTH_SHORT).show()
+            }
+            true
+        }
+
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+            loadCameras()
+        } else {
+            ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.CAMERA), 200)
+        }
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == 200 && grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) loadCameras()
+        else Toast.makeText(this, "Camera permission is required.", Toast.LENGTH_LONG).show()
+    }
+
+    override fun onDestroy() {
+        ui.removeCallbacks(queryRunnable)
+        io.shutdownNow()
+        super.onDestroy()
+    }
+
+    // ---------- Camera list ----------
+
+    private fun loadCameras() {
+        cameraIds = cameraManager.cameraIdList.toList()
+        val labels = cameraIds.map { id ->
+            val c = cameraManager.getCameraCharacteristics(id)
+            val facing = when (c.get(CameraCharacteristics.LENS_FACING)) {
+                CameraCharacteristics.LENS_FACING_FRONT -> "FRONT"
+                CameraCharacteristics.LENS_FACING_BACK -> "BACK"
+                CameraCharacteristics.LENS_FACING_EXTERNAL -> "EXTERNAL"
+                else -> "UNKNOWN"
+            }
+            val level = when (c.get(CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL)) {
+                CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_LEGACY -> "LEGACY"
+                CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_LIMITED -> "LIMITED"
+                CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_FULL -> "FULL"
+                CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_3 -> "LEVEL_3"
+                else -> "UNKNOWN"
+            }
+            "ID: $id ($facing, $level)"
+        }
+        spinnerCameraId.adapter = adapterOf(labels)
+        spinnerCameraId.onItemSelectedListener = onSelected { loadCatalog(cameraIds[it]) }
+    }
+
+    private fun loadCatalog(cameraId: String) {
+        txtSupport.text = "loading catalog…"
+        io.execute {
+            val cat = try { ComboCatalog.query(cameraManager, cameraId) } catch (e: Exception) { null }
+            ui.post {
+                if (cat == null) {
+                    Toast.makeText(this, "Failed to read catalog for camera $cameraId", Toast.LENGTH_LONG).show()
+                    return@post
+                }
+                bindCatalog(cat)
+            }
+        }
+    }
+
+    // ---------- Catalog → spinners ----------
+
+    private fun bindCatalog(cat: Catalog) {
+        catalog = cat
+        txtDeviceSetup.text = "CameraDeviceSetup: ${if (cat.deviceSetupSupported) "available" else "UNAVAILABLE"}"
+
+        if (cat.shapes.isEmpty()) {
+            Toast.makeText(this, "HAL reports no mandatory combinations — use Legacy setup", Toast.LENGTH_LONG).show()
+            startActivity(Intent(this, LegacySelectorActivity::class.java))
+            return
+        }
+
+        spinnerShape.adapter = adapterOf(cat.shapes.map { it.label() })
+        spinnerShape.onItemSelectedListener = onSelected { buildRows(cat.shapes[it]) }
+
+        spinnerFps.adapter = adapterOf(cat.fpsRanges.map { it.toString() })
+        spinnerFps.onItemSelectedListener = onSelected { onAnyChange() }
+
+        spinnerDynamicRange.adapter = adapterOf(cat.dynamicRangeProfiles.map { profileLabel(it) })
+        spinnerDynamicRange.onItemSelectedListener = onSelected { refreshHlgEnabled(); onAnyChange() }
+
+        spinnerStabilization.adapter = adapterOf(cat.stabilizationModes.map { stabLabel(it) })
+        spinnerStabilization.onItemSelectedListener = onSelected { onAnyChange() }
+
+        switchStabilized.isEnabled = cat.stabilizationModes.size > 1
+        switchStabilized.setOnCheckedChangeListener { _, _ -> applyDefaultStabilization(); onAnyChange() }
+
+        buildRows(cat.shapes[0])
+    }
+
+    private fun buildRows(shape: ComboShape) {
+        val cat = catalog ?: return
+        streamRows.removeAllViews()
+        val defaults = StreamRoleAssigner.assignDefaults(shape, hlg10 = wantHlg10(), wantStabilization = switchStabilized.isChecked)
+        val inflater = LayoutInflater.from(this)
+        rows = shape.streams.mapIndexed { i, s ->
+            val v = inflater.inflate(R.layout.item_stream_row, streamRows, false)
+            val row = StreamRow(v, s.format, s.is10BitCapable)
+            v.findViewById<TextView>(R.id.txt_stream_label).text = "#$i ${Formats.token(s.format).uppercase()}"
+
+            row.sizes = s.sizes
+            row.size.adapter = adapterOf(s.sizes.map { it.toString() })
+            row.size.onItemSelectedListener = onSelected { onAnyChange() }
+
+            row.consumers = consumersFor(s.format)
+            row.consumer.adapter = adapterOf(row.consumers.map { it.token })
+            row.consumer.setSelection(row.consumers.indexOf(defaults.streams[i].consumer).coerceAtLeast(0))
+            row.consumer.onItemSelectedListener = onSelected { onAnyChange() }
+
+            row.useCases = cat.streamUseCases
+            row.useCase.adapter = adapterOf(cat.streamUseCases.map { "uc ${useCaseLabel(it)}" })
+            row.useCase.onItemSelectedListener = onSelected { onAnyChange() }
+
+            row.hlg10.isChecked = defaults.streams[i].hlg10
+            row.hlg10.setOnCheckedChangeListener { _, _ -> onAnyChange() }
+
+            streamRows.addView(v)
+            row
+        }
+        refreshHlgEnabled()
+        applyDefaultStabilization()
+        onAnyChange()
+    }
+
+    private fun consumersFor(format: Int): List<ConsumerType> =
+        if (format == ImageFormat.PRIVATE) listOf(ConsumerType.SURFACE_TEXTURE, ConsumerType.SURFACE_VIEW, ConsumerType.MEDIA_RECORDER, ConsumerType.MEDIA_CODEC)
+        else listOf(ConsumerType.IMAGE_READER)
+
+    private fun wantHlg10(): Boolean = selectedProfile() != DynamicRangeProfiles.STANDARD
+
+    private fun refreshHlgEnabled() {
+        val hdr = wantHlg10()
+        rows.forEach { r ->
+            val enabled = hdr && r.format == ImageFormat.PRIVATE && r.is10BitCapable
+            r.hlg10.isEnabled = enabled
+            if (!enabled) r.hlg10.isChecked = false
+        }
+    }
+
+    private fun applyDefaultStabilization() {
+        val cat = catalog ?: return
+        val shape = cat.shapes.getOrNull(spinnerShape.selectedItemPosition) ?: return
+        val d = StreamRoleAssigner.assignDefaults(shape, wantHlg10(), switchStabilized.isChecked)
+        val idx = cat.stabilizationModes.indexOf(d.stabilizationMode)
+        spinnerStabilization.setSelection(if (idx >= 0) idx else 0)
+    }
+
+    // ---------- Combo assembly + support query ----------
+
+    private fun selectedProfile(): Long =
+        catalog?.dynamicRangeProfiles?.getOrNull(spinnerDynamicRange.selectedItemPosition) ?: DynamicRangeProfiles.STANDARD
+
+    private fun assembleCombo(): FeatureCombo? {
+        val cat = catalog ?: return null
+        if (rows.isEmpty()) return null
+        val fps = cat.fpsRanges.getOrNull(spinnerFps.selectedItemPosition) ?: return null
+        val stab = cat.stabilizationModes.getOrNull(spinnerStabilization.selectedItemPosition)
+            ?: CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF
+        val streams = rows.map { r ->
+            val consumer = r.consumers.getOrNull(r.consumer.selectedItemPosition) ?: r.consumers[0]
+            StreamSpec(
+                format = r.format,
+                size = r.sizes.getOrNull(r.size.selectedItemPosition) ?: r.sizes[0],
+                role = Formats.roleFor(r.format, consumer),
+                consumer = consumer,
+                streamUseCase = r.useCases.getOrNull(r.useCase.selectedItemPosition) ?: Formats.STREAM_USE_CASE_DEFAULT,
+                hlg10 = r.hlg10.isChecked
+            )
+        }
+        return FeatureCombo(cameraIds[spinnerCameraId.selectedItemPosition], streams, fps, stab, selectedProfile())
+    }
+
+    private fun onAnyChange() {
+        val combo = assembleCombo() ?: return
+        currentCombo = combo
+        txtComboString.text = "${combo.toItsString()} · ${combo.fpsRange} · ${profileLabel(combo.dynamicRangeProfile)} · ${stabLabel(combo.stabilizationMode)}"
+        txtSupport.text = "HAL claims support: checking…"
+        txtSupport.setTextColor(0xFFAAAAAA.toInt())
+        ui.removeCallbacks(queryRunnable)
+        ui.postDelayed(queryRunnable, 250)   // debounce: isSessionConfigurationSupported costs ms per call
+    }
+
+    private fun runSupportQuery() {
+        val combo = currentCombo ?: return
+        val seq = ++querySeq
+        io.execute {
+            val result = supportQuery.check(combo)
+            ui.post { if (seq == querySeq) showResult(result) }
+        }
+    }
+
+    private fun showResult(result: SupportResult) {
+        lastResult = result
+        when (result) {
+            SupportResult.Supported -> {
+                txtSupport.text = "HAL claims support: ✅ SUPPORTED  (isSessionConfigurationSupported)"
+                txtSupport.setTextColor(0xFF4CAF50.toInt()); btnOpen.text = "OPEN CAMERA"
+            }
+            SupportResult.NotSupported -> {
+                txtSupport.text = "HAL claims support: ❌ NOT SUPPORTED"
+                txtSupport.setTextColor(0xFFFF5252.toInt()); btnOpen.text = "OPEN ANYWAY"
+            }
+            is SupportResult.Unavailable -> {
+                txtSupport.text = "HAL claims support: UNKNOWN — ${result.reason}"
+                txtSupport.setTextColor(0xFFAAAAAA.toInt()); btnOpen.text = "OPEN CAMERA"
+            }
+        }
+    }
+
+    private fun openCamera() {
+        val combo = currentCombo ?: return
+        startActivity(Intent(this, MainActivity::class.java).apply {
+            putExtra("camera_id", combo.cameraId)
+            putExtra("combo_spec", combo.toSpecString())
+            putExtra("fps_min", combo.fpsRange.lower)
+            putExtra("fps_max", combo.fpsRange.upper)
+            putExtra("eis_mode", combo.stabilizationMode)
+            putExtra("hdr_profile", combo.dynamicRangeProfile)
+        })
+    }
+
+    // ---------- helpers ----------
+
+    private fun adapterOf(items: List<String>) =
+        ArrayAdapter(this, android.R.layout.simple_spinner_item, items).also {
+            it.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+        }
+
+    private fun onSelected(block: (Int) -> Unit) = object : AdapterView.OnItemSelectedListener {
+        override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) = block(position)
+        override fun onNothingSelected(parent: AdapterView<*>?) {}
+    }
+
+    private fun profileLabel(p: Long) = when (p) {
+        DynamicRangeProfiles.STANDARD -> "SDR"
+        DynamicRangeProfiles.HLG10 -> "HLG10"
+        DynamicRangeProfiles.HDR10 -> "HDR10"
+        DynamicRangeProfiles.HDR10_PLUS -> "HDR10+"
+        DynamicRangeProfiles.DOLBY_VISION_10B_HDR_OEM -> "DV OEM"
+        DynamicRangeProfiles.DOLBY_VISION_10B_HDR_REF -> "DV REF"
+        else -> "profile $p"
+    }
+
+    private fun stabLabel(m: Int) = when (m) {
+        CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_ON -> "EIS ON"
+        CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_PREVIEW_STABILIZATION -> "EIS PREVIEW"
+        else -> "EIS OFF"
+    }
+
+    private fun useCaseLabel(u: Long) = when (u) {
+        0L -> "DEFAULT"; 1L -> "PREVIEW"; 2L -> "STILL"; 3L -> "VIDEO"; 4L -> "PREVIEW_VIDEO_STILL"; 5L -> "VIDEO_CALL"; 6L -> "CROPPED_RAW"
+        else -> u.toString()
+    }
+}
