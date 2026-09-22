@@ -222,6 +222,7 @@ class SelectorActivity : AppCompatActivity() {
 
             row.useCases = cat.streamUseCases
             row.useCase.adapter = adapterOf(cat.streamUseCases.map { "uc ${useCaseLabel(it)}" })
+            row.useCase.setSelection(row.useCases.indexOf(defaults.streams[i].streamUseCase).coerceAtLeast(0))
             row.useCase.onItemSelectedListener = onSelected { onAnyChange() }
 
             row.hlg10.isChecked = defaults.streams[i].hlg10
