@@ -86,6 +86,19 @@ data class FeatureCombo(
     fun toSpecString() = streams.joinToString("+") { it.toSpecToken() }
     fun hasVideoStream() = streams.any { it.role == StreamRole.VIDEO }
 
+    /**
+     * Things the HAL may accept but this app cannot execute faithfully. Purely informational: the
+     * selector shows them next to the support result and never blocks Open.
+     */
+    fun validationNotes(): List<String> {
+        val notes = mutableListOf<String>()
+        val recorderStreams = streams.count {
+            it.consumer == ConsumerType.MEDIA_RECORDER || it.consumer == ConsumerType.MEDIA_CODEC
+        }
+        if (recorderStreams > 1) notes += "more than one recorder stream"
+        return notes
+    }
+
     companion object {
         /** ITS convention: the last PRIVATE stream records when there are two or more; everything else previews or reads. */
         fun defaultConsumers(formats: List<Int>): List<ConsumerType> {

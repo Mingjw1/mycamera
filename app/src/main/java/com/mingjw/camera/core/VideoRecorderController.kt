@@ -98,8 +98,17 @@ class VideoRecorderController(
     }
 
     private fun startRecording() {
+        val recorder = mediaRecorder
+        if (recorder == null) {
+            // Combo mode may have fallen back to an off-screen VIDEO target; never fake a recording.
+            Log.w("VideoRecorderController", "startRecording: no MediaRecorder prepared")
+            activity.runOnUiThread {
+                Toast.makeText(activity, "No recorder prepared for this combination", Toast.LENGTH_SHORT).show()
+            }
+            return
+        }
         try {
-            mediaRecorder?.start()
+            recorder.start()
             isRecording = true
             onRecordingStateChanged(true)
         } catch (e: Exception) {

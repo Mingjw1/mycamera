@@ -24,8 +24,8 @@ import androidx.core.app.ActivityCompat
 import com.mingjw.camera.core.*
 import com.mingjw.camera.core.combo.FeatureCombo
 import com.mingjw.camera.core.combo.StreamRole
-import com.mingjw.camera.core.combo.toSize
 import com.mingjw.camera.algo.AlgorithmAdapter
+import java.util.Locale
 
 enum class CameraMode { PHOTO, VIDEO }
 
@@ -116,8 +116,10 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
                 updateShutterButton(recording)
             },
             onVideoSaved = {
-                // Prepare next session
-                recorderController.prepareMediaRecorder(cameraEngine.streamManager.getVideoSize())
+                // Prepare the next take. In combo mode the recorder Surface must be part of the session,
+                // so rebuild the whole session instead of preparing a recorder the session cannot see.
+                if (launchManager.featureCombo != null) closeAndReopen()
+                else recorderController.prepareMediaRecorder(cameraEngine.streamManager.getVideoSize())
             }
         )
 
@@ -153,7 +155,7 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
                 val shutter = result.get(CaptureResult.SENSOR_EXPOSURE_TIME)
                 val activeId = result.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID) ?: "-"
                 val combo = launchManager.featureCombo
-                val fpsText = if (fps == null) "--" else String.format("%.2f", fps)
+                val fpsText = if (fps == null) "--" else String.format(Locale.US, "%.2f", fps)
                 val targetText = combo?.fpsRange?.toString() ?: "--"
                 // ITS _FPS_ATOL_METADATA = 1.1
                 val outOfRange = combo != null && fps != null &&
@@ -210,6 +212,9 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
                 val combo = launchManager.featureCombo
                 if (combo != null && !combo.hasVideoStream()) {
                     Toast.makeText(this, "This combination has no VIDEO stream", Toast.LENGTH_SHORT).show()
+                } else if (combo != null && recorderController.mediaRecorder == null) {
+                    // VIDEO stream fell back to an off-screen Surface (no encoder) — nothing to record into.
+                    Toast.makeText(this, "No recorder prepared for this combination", Toast.LENGTH_SHORT).show()
                 } else {
                     recorderController.toggleRecording()
                 }

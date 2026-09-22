@@ -99,32 +99,38 @@ class StreamManager(private val context: Context?) {
 
     fun getCaptureSurface(): Surface? = currentSurface
 
-    // --- Feature-combination path: one reader per role, explicit size, released together ---
+    // --- Feature-combination path: one reader per stream index, explicit size, released together ---
 
-    private val roleReaders = mutableMapOf<StreamRole, ImageReader>()
+    /** Keyed by stream index so two STILL or two ANALYSIS streams in one combo never evict each other. */
+    private val streamReaders = sortedMapOf<Int, Pair<StreamRole, ImageReader>>()
     private val offscreenTextures = mutableListOf<SurfaceTexture>()
     private val offscreenSurfaces = mutableListOf<Surface>()
 
-    /** Creates (or replaces) the ImageReader backing [role] at exactly [size]. */
-    fun setupRoleImageReader(
+    /** Creates (or replaces) the ImageReader backing stream [index] with [role] at exactly [size]. */
+    fun setupStreamImageReader(
+        index: Int,
         role: StreamRole,
         handler: Handler,
         format: Int,
         size: Size,
         listener: ImageReader.OnImageAvailableListener
     ): Surface {
-        roleReaders.remove(role)?.close()
+        streamReaders.remove(index)?.second?.close()
         val reader = ImageReader.newInstance(size.width, size.height, format, 3)
         reader.setOnImageAvailableListener(listener, handler)
-        roleReaders[role] = reader
+        streamReaders[index] = role to reader
         return reader.surface
     }
 
-    fun getRoleSurface(role: StreamRole): Surface? = roleReaders[role]?.surface
+    /** The lowest-index reader carrying [role]; this is the one takePicture targets. */
+    private fun firstReaderFor(role: StreamRole): ImageReader? =
+        streamReaders.values.firstOrNull { it.first == role }?.second
+
+    fun getRoleSurface(role: StreamRole): Surface? = firstReaderFor(role)?.surface
 
     /** Swap the listener without recreating the reader (the session keeps its Surface). */
     fun setRoleImageListener(role: StreamRole, handler: Handler, listener: ImageReader.OnImageAvailableListener) {
-        roleReaders[role]?.setOnImageAvailableListener(listener, handler)
+        firstReaderFor(role)?.setOnImageAvailableListener(listener, handler)
     }
 
     /** A SurfaceTexture nobody draws; used for extra PREVIEW streams and as a fallback VIDEO target. */
@@ -141,8 +147,8 @@ class StreamManager(private val context: Context?) {
         imageReader = null
         mediaRecorder?.release()
         mediaRecorder = null
-        roleReaders.values.forEach { it.close() }
-        roleReaders.clear()
+        streamReaders.values.forEach { it.second.close() }
+        streamReaders.clear()
         offscreenSurfaces.forEach { it.release() }
         offscreenSurfaces.clear()
         offscreenTextures.forEach { it.release() }

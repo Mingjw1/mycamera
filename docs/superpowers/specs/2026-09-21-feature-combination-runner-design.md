@@ -106,6 +106,11 @@ String forms (both in `FeatureCombo`):
   plus optional `#usecase=<n>` per stream. Consumer tokens: `texture`,
   `view`, `recorder`, `codec`, `reader`. Round-trips through
   `FeatureCombo.parseSpec(cameraId, spec, fpsRange, eis, hdr)`.
+  `view` and `codec` are query-only until SurfaceView / MediaCodec producers
+  exist: the selector offers only `texture` / `recorder` for PRIVATE streams,
+  and a spec arriving via adb with `view` or `codec` is executed on the
+  TextureView / MediaRecorder with a HUD note
+  (`consumer view not implemented, using texture`).
 
 #### `ComboCatalog.kt`
 

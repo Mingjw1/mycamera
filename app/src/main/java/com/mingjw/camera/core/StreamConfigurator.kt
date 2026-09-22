@@ -7,6 +7,7 @@ import android.os.Handler
 import android.util.Log
 import android.util.Size
 import android.view.Surface
+import com.mingjw.camera.core.combo.ConsumerType
 import com.mingjw.camera.core.combo.FeatureCombo
 import com.mingjw.camera.core.combo.StreamRole
 import com.mingjw.camera.core.combo.StreamSpec
@@ -82,10 +83,18 @@ class StreamConfigurator(
         val sm = cameraEngine.streamManager
         val notes = mutableListOf<String>()
         var onScreenUsed = false
+        var recorderUsed = false
 
         try {
-            val surfaces = combo.streams.map { spec ->
+            val surfaces = combo.streams.mapIndexed { i, spec ->
                 val size = spec.size.toSize()
+                // Query-only consumers: the HAL was asked about SurfaceHolder / MediaCodec, but the only
+                // producers we own are the TextureView and the MediaRecorder. Say so on the HUD.
+                when (spec.consumer) {
+                    ConsumerType.SURFACE_VIEW -> notes += "consumer view not implemented, using texture"
+                    ConsumerType.MEDIA_CODEC -> notes += "consumer codec not implemented, using recorder"
+                    else -> {}
+                }
                 val surface: Surface = when (spec.role) {
                     StreamRole.PREVIEW -> {
                         if (!onScreenUsed) {
@@ -97,17 +106,24 @@ class StreamConfigurator(
                         }
                     }
                     StreamRole.VIDEO -> {
-                        val ok = recorder.prepareMediaRecorder(size, combo.fpsRange.upper, spec.hlg10)
-                        val recorderSurface = if (ok) recorder.mediaRecorder?.surface else null
-                        if (recorderSurface != null) {
-                            recorderSurface
-                        } else {
-                            notes += "video: no encoder"
+                        if (recorderUsed) {
+                            // A second prepareMediaRecorder would release the recorder whose Surface is already in the list.
+                            notes += "video #$i: only one recorder supported"
                             sm.createOffscreenSurface(size)
+                        } else {
+                            recorderUsed = true
+                            val ok = recorder.prepareMediaRecorder(size, combo.fpsRange.upper, spec.hlg10)
+                            val recorderSurface = if (ok) recorder.mediaRecorder?.surface else null
+                            if (recorderSurface != null) {
+                                recorderSurface
+                            } else {
+                                notes += "video: no encoder"
+                                sm.createOffscreenSurface(size)
+                            }
                         }
                     }
-                    StreamRole.STILL -> sm.setupRoleImageReader(StreamRole.STILL, backgroundHandler, spec.format, size) { }
-                    StreamRole.ANALYSIS -> sm.setupRoleImageReader(StreamRole.ANALYSIS, backgroundHandler, spec.format, size) { reader ->
+                    StreamRole.STILL -> sm.setupStreamImageReader(i, StreamRole.STILL, backgroundHandler, spec.format, size) { }
+                    StreamRole.ANALYSIS -> sm.setupStreamImageReader(i, StreamRole.ANALYSIS, backgroundHandler, spec.format, size) { reader ->
                         reader.acquireLatestImage()?.close() // never let the analysis stream back-pressure the HAL
                     }
                 }

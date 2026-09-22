@@ -5,7 +5,7 @@
 #   fmt: priv|jpeg|jpeg_r|yuv|raw|p010   consumer: texture|view|recorder|codec|reader
 #   eis_mode: 0=OFF 1=ON 2=PREVIEW_STABILIZATION   hdr_profile: 1=STANDARD 2=HLG10
 CAM="${1:-0}"
-SPEC="${2:-priv:1920x1080@texture+priv:3840x2160@recorder+jpeg:4096x3072@reader}"
+SPEC="${2:-priv:1920x1080@texture+priv:1920x1080@recorder+jpeg:4096x3072@reader}"
 FPS_MIN="${3:-30}"
 FPS_MAX="${4:-30}"
 EIS="${5:-0}"

@@ -103,16 +103,9 @@ class CameraEngine(private val context: Context, private val backgroundHandler: 
 
             // 1. Apply Video/Preview Stabilization (EIS)
             builder.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, selectedEisMode)
-            
+
             // 2. Hybrid OIS + EIS: If EIS is enabled, also enable OIS if the lens supports it
-            val characteristics = cameraManager.getCameraCharacteristics(camera.id)
-            val oisModes = characteristics.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION)
-            val hasOis = oisModes != null && oisModes.contains(CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON)
-            if (hasOis && selectedEisMode != CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF) {
-                builder.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON)
-            } else {
-                builder.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_OFF)
-            }
+            applyOisCoop(builder, camera.id, selectedEisMode)
 
             zoomController.applyZoom(zoomController.getGlobalZoom(), builder, camera.id)
 
@@ -158,9 +151,25 @@ class CameraEngine(private val context: Context, private val backgroundHandler: 
         }
     }
 
+    /** Hybrid OIS + EIS: when EIS is on and the lens has OIS, turn OIS on too; otherwise force it off. */
+    private fun applyOisCoop(builder: CaptureRequest.Builder, cameraId: String, stabilizationMode: Int) {
+        val characteristics = cameraManager.getCameraCharacteristics(cameraId)
+        val oisModes = characteristics.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION)
+        val hasOis = oisModes != null && oisModes.contains(CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON)
+        builder.set(
+            CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
+            if (hasOis && stabilizationMode != CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF)
+                CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON
+            else
+                CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_OFF
+        )
+    }
+
     /**
      * Feature-combination path. Every OutputConfiguration comes from OutputConfigFactory so this
-     * session is byte-for-byte what SessionSupportQuery asked the HAL about.
+     * session is byte-for-byte what SessionSupportQuery asked the HAL about. The session parameters
+     * are likewise built from a dedicated builder carrying only fps range + stabilization — exactly
+     * the keys the query sent — while OIS / zoom / targets live on the repeating builder only.
      */
     fun startSession(combo: FeatureCombo, surfaces: List<Pair<StreamSpec, Surface>>) {
         val camera = cameraDevice ?: return
@@ -168,20 +177,14 @@ class CameraEngine(private val context: Context, private val backgroundHandler: 
             selectedEisMode = combo.stabilizationMode
             selectedHdrProfile = combo.dynamicRangeProfile
 
-            val builder = camera.createCaptureRequest(OutputConfigFactory.templateFor(combo))
+            val template = OutputConfigFactory.templateFor(combo)
+            val sessionParams = camera.createCaptureRequest(template)
+            OutputConfigFactory.applySessionParams(sessionParams, combo)
+
+            val builder = camera.createCaptureRequest(template)
             OutputConfigFactory.applySessionParams(builder, combo)
             surfaces.filter { it.first.role != StreamRole.STILL }.forEach { builder.addTarget(it.second) }
-
-            val characteristics = cameraManager.getCameraCharacteristics(camera.id)
-            val oisModes = characteristics.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION)
-            val hasOis = oisModes != null && oisModes.contains(CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON)
-            builder.set(
-                CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
-                if (hasOis && combo.stabilizationMode != CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF)
-                    CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON
-                else
-                    CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_OFF
-            )
+            applyOisCoop(builder, camera.id, combo.stabilizationMode)
             zoomController.applyZoom(zoomController.getGlobalZoom(), builder, camera.id)
             previewRequestBuilder = builder
 
@@ -205,7 +208,7 @@ class CameraEngine(private val context: Context, private val backgroundHandler: 
                     }
                 }
             )
-            sessionConfig.setSessionParameters(builder.build())
+            sessionConfig.setSessionParameters(sessionParams.build())
             camera.createCaptureSession(sessionConfig)
         } catch (e: Exception) {
             Log.e("CameraEngine", "Failed to start combo session", e)

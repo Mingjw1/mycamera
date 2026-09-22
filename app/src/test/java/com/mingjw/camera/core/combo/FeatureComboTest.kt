@@ -91,6 +91,40 @@ class FeatureComboTest {
         assertNull(Formats.fromToken("bogus"))
     }
 
+    private fun comboOf(vararg streams: StreamSpec) = FeatureCombo(
+        cameraId = "0", streams = streams.toList(), fpsRange = FpsRange(30, 30),
+        stabilizationMode = CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF,
+        dynamicRangeProfile = DynamicRangeProfiles.STANDARD
+    )
+
+    @Test
+    fun validationNotesEmptyForSingleRecorder() {
+        val combo = comboOf(
+            priv(1920, 1080, ConsumerType.SURFACE_TEXTURE),
+            priv(3840, 2160, ConsumerType.MEDIA_RECORDER),
+            jpeg(4096, 3072)
+        )
+        assertEquals(emptyList<String>(), combo.validationNotes())
+        assertEquals(emptyList<String>(), comboOf(priv(1920, 1080, ConsumerType.SURFACE_TEXTURE)).validationNotes())
+    }
+
+    @Test
+    fun validationNotesFlagTwoRecorderStreams() {
+        val twoRecorders = comboOf(
+            priv(1920, 1080, ConsumerType.MEDIA_RECORDER),
+            priv(3840, 2160, ConsumerType.MEDIA_RECORDER)
+        )
+        assertEquals(listOf("more than one recorder stream"), twoRecorders.validationNotes())
+
+        // MEDIA_CODEC counts as a recorder consumer too (it is executed on the MediaRecorder).
+        val recorderPlusCodec = comboOf(
+            priv(1920, 1080, ConsumerType.SURFACE_TEXTURE),
+            priv(1920, 1080, ConsumerType.MEDIA_RECORDER),
+            priv(3840, 2160, ConsumerType.MEDIA_CODEC)
+        )
+        assertEquals(listOf("more than one recorder stream"), recorderPlusCodec.validationNotes())
+    }
+
     @Test
     fun malformedSpecReturnsNull() {
         val bad = listOf("", "priv", "priv:abc", "priv:1920x", "nope:1x1", "priv:1x1@rocket", "priv:1x1#uc=x")

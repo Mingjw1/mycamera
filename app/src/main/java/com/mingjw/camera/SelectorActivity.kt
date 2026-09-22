@@ -190,7 +190,7 @@ class SelectorActivity : AppCompatActivity() {
         spinnerFps.onItemSelectedListener = onSelected { onAnyChange() }
 
         spinnerDynamicRange.adapter = adapterOf(cat.dynamicRangeProfiles.map { profileLabel(it) })
-        spinnerDynamicRange.onItemSelectedListener = onSelected { refreshHlgEnabled(); onAnyChange() }
+        spinnerDynamicRange.onItemSelectedListener = onSelected { refreshHlgEnabled(); applyDefaultHlg10(); onAnyChange() }
 
         spinnerStabilization.adapter = adapterOf(cat.stabilizationModes.map { stabLabel(it) })
         spinnerStabilization.onItemSelectedListener = onSelected { onAnyChange() }
@@ -236,8 +236,9 @@ class SelectorActivity : AppCompatActivity() {
         onAnyChange()
     }
 
+    /** Only consumers MainActivity can actually produce (TextureView / MediaRecorder). view and codec remain query-only via adb. */
     private fun consumersFor(format: Int): List<ConsumerType> =
-        if (format == ImageFormat.PRIVATE) listOf(ConsumerType.SURFACE_TEXTURE, ConsumerType.SURFACE_VIEW, ConsumerType.MEDIA_RECORDER, ConsumerType.MEDIA_CODEC)
+        if (format == ImageFormat.PRIVATE) listOf(ConsumerType.SURFACE_TEXTURE, ConsumerType.MEDIA_RECORDER)
         else listOf(ConsumerType.IMAGE_READER)
 
     private fun wantHlg10(): Boolean = selectedProfile() != DynamicRangeProfiles.STANDARD
@@ -248,6 +249,20 @@ class SelectorActivity : AppCompatActivity() {
             val enabled = hdr && r.format == ImageFormat.PRIVATE && r.is10BitCapable
             r.hlg10.isEnabled = enabled
             if (!enabled) r.hlg10.isChecked = false
+        }
+    }
+
+    /**
+     * Re-seed the HLG10 boxes from the role assigner when the dynamic-range profile changes after the
+     * shape was built (rows whose box is disabled stay unchecked). Each isChecked change fires the
+     * checkbox listener → onAnyChange(), which the 250 ms debounce collapses into one query.
+     */
+    private fun applyDefaultHlg10() {
+        val cat = catalog ?: return
+        val shape = cat.shapes.getOrNull(spinnerShape.selectedItemPosition) ?: return
+        val d = StreamRoleAssigner.assignDefaults(shape, wantHlg10(), switchStabilized.isChecked)
+        rows.forEachIndexed { i, r ->
+            r.hlg10.isChecked = r.hlg10.isEnabled && (d.streams.getOrNull(i)?.hlg10 ?: false)
         }
     }
 
@@ -287,7 +302,9 @@ class SelectorActivity : AppCompatActivity() {
     private fun onAnyChange() {
         val combo = assembleCombo() ?: return
         currentCombo = combo
-        txtComboString.text = "${combo.toItsString()} · ${combo.fpsRange} · ${profileLabel(combo.dynamicRangeProfile)} · ${stabLabel(combo.stabilizationMode)}"
+        val summary = "${combo.toItsString()} · ${combo.fpsRange} · ${profileLabel(combo.dynamicRangeProfile)} · ${stabLabel(combo.stabilizationMode)}"
+        val notes = combo.validationNotes()
+        txtComboString.text = if (notes.isEmpty()) summary else "$summary\nnote: ${notes.joinToString(" · ")}"
         txtSupport.text = "HAL claims support: checking…"
         txtSupport.setTextColor(0xFFAAAAAA.toInt())
         ui.removeCallbacks(queryRunnable)
