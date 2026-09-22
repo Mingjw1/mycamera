@@ -108,7 +108,7 @@ class CameraEngine(private val context: Context, private val backgroundHandler: 
             // 2. Hybrid OIS + EIS: If EIS is enabled, also enable OIS if the lens supports it
             applyOisCoop(builder, camera.id, selectedEisMode)
 
-            zoomController.applyZoom(zoomController.getGlobalZoom(), builder, camera.id)
+            zoomController.applyZoom(zoomController.getGlobalZoom(), builder)
 
             val sessionSurfaces = mutableListOf(previewSurface)
             sessionSurfaces.addAll(otherSurfaces)
@@ -186,7 +186,7 @@ class CameraEngine(private val context: Context, private val backgroundHandler: 
             OutputConfigFactory.applySessionParams(builder, combo)
             surfaces.filter { it.first.role != StreamRole.STILL }.forEach { builder.addTarget(it.second) }
             applyOisCoop(builder, camera.id, combo.stabilizationMode)
-            zoomController.applyZoom(zoomController.getGlobalZoom(), builder, camera.id)
+            zoomController.applyZoom(zoomController.getGlobalZoom(), builder)
             previewRequestBuilder = builder
 
             val outputs = surfaces.map { (spec, surface) ->
@@ -303,7 +303,7 @@ class CameraEngine(private val context: Context, private val backgroundHandler: 
             Log.d("CameraEngine", "takePicture: device=${deviceOrientationProvider()} → JPEG_ORIENTATION=$jpegOrientation")
             builder.set(CaptureRequest.JPEG_ORIENTATION, jpegOrientation)
             
-            zoomController.applyZoom(zoomController.getGlobalZoom(), builder, camera.id)
+            zoomController.applyZoom(zoomController.getGlobalZoom(), builder)
             
             session.stopRepeating()
             session.capture(builder.build(), object : CameraCaptureSession.CaptureCallback() {
@@ -319,9 +319,9 @@ class CameraEngine(private val context: Context, private val backgroundHandler: 
         }
     }
 
-    fun setZoom(zoom: Float, cameraId: String) {
+    fun setZoom(zoom: Float) {
         val builder = previewRequestBuilder ?: return
-        zoomController.applyZoom(zoom, builder, cameraId)
+        zoomController.applyZoom(zoom, builder)
         updateRepeatingRequest()
     }
 

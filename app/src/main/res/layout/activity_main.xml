@@ -148,6 +148,15 @@
                 android:textSize="14sp"
                 android:textStyle="bold" />
 
+            <!-- Range ends come from CONTROL_ZOOM_RATIO_RANGE (e.g. 0.6x on a logical camera with an ultra-wide) -->
+            <TextView
+                android:id="@+id/txt_zoom_min"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="1x"
+                android:textColor="#AAAAAA"
+                android:textSize="11sp" />
+
             <SeekBar
                 android:id="@+id/zoom_seekbar"
                 android:layout_width="0dp"
@@ -157,6 +166,14 @@
                 android:progress="0"
                 android:progressTint="#FFCC00"
                 android:thumbTint="#FFCC00" />
+
+            <TextView
+                android:id="@+id/txt_zoom_max"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="10x"
+                android:textColor="#AAAAAA"
+                android:textSize="11sp" />
         </LinearLayout>
 
         <!-- 模式切换 -->

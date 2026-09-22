@@ -29,6 +29,7 @@ import com.mingjw.camera.core.*
 import com.mingjw.camera.core.combo.FeatureCombo
 import com.mingjw.camera.core.combo.PreviewTransform
 import com.mingjw.camera.core.combo.StreamRole
+import com.mingjw.camera.core.combo.ZoomMapping
 import com.mingjw.camera.core.combo.toSize
 import com.mingjw.camera.algo.AlgorithmAdapter
 import java.util.Locale
@@ -45,6 +46,8 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
     private lateinit var modeVideo: TextView
     private lateinit var zoomSeekBar: SeekBar
     private lateinit var txtZoomValue: TextView
+    private lateinit var txtZoomMin: TextView
+    private lateinit var txtZoomMax: TextView
     private lateinit var txtResInfo: TextView
     private lateinit var txtRecordTime: TextView
     private lateinit var txtHalMetadata: TextView
@@ -59,7 +62,6 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
     private lateinit var recorderController: VideoRecorderController
     private lateinit var streamConfigurator: StreamConfigurator
     private val launchManager = LaunchOverrideManager()
-    private val zoomController = ZoomController()
     private val algoAdapter = AlgorithmAdapter()
     
     // State
@@ -104,6 +106,8 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
         modeVideo = findViewById(R.id.mode_video)
         zoomSeekBar = findViewById(R.id.zoom_seekbar)
         txtZoomValue = findViewById(R.id.txt_zoom_value)
+        txtZoomMin = findViewById(R.id.txt_zoom_min)
+        txtZoomMax = findViewById(R.id.txt_zoom_max)
         txtResInfo = findViewById(R.id.txt_resolution_info)
         txtRecordTime = findViewById(R.id.txt_record_time)
         txtHalMetadata = findViewById(R.id.txt_hal_metadata)
@@ -394,11 +398,13 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
         cameraEngine.takePicture(captureSurface)
     }
 
+    private val zoom get() = cameraEngine.zoomController
+
     private fun setupZoomControls() {
         zoomSeekBar.max = 1000
         zoomSeekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(p0: SeekBar?, progress: Int, fromUser: Boolean) {
-                if (fromUser) setZoom(ZoomController.MIN_ZOOM + (progress / 1000.0f) * (ZoomController.MAX_ZOOM - ZoomController.MIN_ZOOM))
+                if (fromUser) setZoom(ZoomMapping.toZoom(progress, zoomSeekBar.max, zoom.zoomRange.lower, zoom.zoomRange.upper))
             }
             override fun onStartTrackingTouch(p0: SeekBar?) {}
             override fun onStopTrackingTouch(p0: SeekBar?) {}
@@ -409,20 +415,28 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
     private val scaleGestureDetector by lazy {
         ScaleGestureDetector(this, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
             override fun onScale(d: ScaleGestureDetector): Boolean {
-                setZoom(zoomController.getGlobalZoom() * d.scaleFactor)
+                setZoom(zoom.getGlobalZoom() * d.scaleFactor)
                 updateZoomSeekBar()
                 return true
             }
         })
     }
 
-    private fun setZoom(zoom: Float) {
-        cameraEngine.setZoom(zoom, currentCameraId)
-        txtZoomValue.text = String.format("%.1fx", zoom)
+    private fun setZoom(requested: Float) {
+        cameraEngine.setZoom(requested)
+        txtZoomValue.text = ZoomMapping.label(zoom.getGlobalZoom()) // what the HAL actually got after clamping
     }
 
     private fun updateZoomSeekBar() {
-        zoomSeekBar.progress = (((zoomController.getGlobalZoom() - ZoomController.MIN_ZOOM) / (ZoomController.MAX_ZOOM - ZoomController.MIN_ZOOM)) * 1000).toInt()
+        zoomSeekBar.progress = ZoomMapping.toProgress(zoom.getGlobalZoom(), zoomSeekBar.max, zoom.zoomRange.lower, zoom.zoomRange.upper)
+    }
+
+    /** After a camera opens: show its HAL zoom range and put the slider on the 1x start position. */
+    private fun syncZoomUi() {
+        txtZoomMin.text = ZoomMapping.label(zoom.zoomRange.lower)
+        txtZoomMax.text = ZoomMapping.label(zoom.zoomRange.upper)
+        txtZoomValue.text = ZoomMapping.label(zoom.getGlobalZoom())
+        updateZoomSeekBar()
     }
 
     private fun closeAndReopen() {
@@ -471,7 +485,7 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
     }
 
     override fun onCameraOpened(characteristics: CameraCharacteristics) {
-        zoomController.updateCamera(characteristics)
+        runOnUiThread { syncZoomUi() } // engine already read CONTROL_ZOOM_RATIO_RANGE and reset to 1x
 
         // 0. Intercept for Direct Single Open VTS Session Re-Configuration Stress Testing
         if (launchManager.runVtsStress) {
