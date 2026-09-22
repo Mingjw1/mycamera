@@ -75,7 +75,7 @@
             <Spinner android:id="@+id/spinner_fps" style="@style/ComboSpinner" />
 
             <!-- VIDEO-mode recording stream (only used when the combination has no @recorder stream) -->
-            <TextView style="@style/ComboSectionLabel" android:text="VIDEO mode recording size (added when no recorder stream)" />
+            <TextView android:id="@+id/lbl_video_size" style="@style/ComboSectionLabel" android:text="VIDEO mode recording size (added when no recorder stream)" />
             <Spinner android:id="@+id/spinner_video_size" style="@style/ComboSpinner" />
 
             <!-- HDR -->

@@ -43,6 +43,7 @@ import com.mingjw.camera.core.combo.ConsumerType
 import com.mingjw.camera.core.combo.FeatureCombo
 import com.mingjw.camera.core.combo.Formats
 import com.mingjw.camera.core.combo.SessionSupportQuery
+import com.mingjw.camera.core.combo.StreamRole
 import com.mingjw.camera.core.combo.StreamRoleAssigner
 import com.mingjw.camera.core.combo.StreamSpec
 import com.mingjw.camera.core.combo.SupportResult
@@ -65,6 +66,7 @@ class SelectorActivity : AppCompatActivity() {
     private lateinit var streamRows: LinearLayout
     private lateinit var spinnerFps: Spinner
     private lateinit var spinnerVideoSize: Spinner
+    private lateinit var lblVideoSize: TextView
     private lateinit var spinnerDynamicRange: Spinner
     private lateinit var switchStabilized: Switch
     private lateinit var spinnerStabilization: Spinner
@@ -114,6 +116,7 @@ class SelectorActivity : AppCompatActivity() {
         streamRows = findViewById(R.id.stream_rows)
         spinnerFps = findViewById(R.id.spinner_fps)
         spinnerVideoSize = findViewById(R.id.spinner_video_size)
+        lblVideoSize = findViewById(R.id.lbl_video_size)
         spinnerDynamicRange = findViewById(R.id.spinner_dynamic_range)
         switchStabilized = findViewById(R.id.switch_stabilized)
         spinnerStabilization = findViewById(R.id.spinner_stabilization)
@@ -306,11 +309,22 @@ class SelectorActivity : AppCompatActivity() {
 
     private fun wantHlg10(): Boolean = selectedProfile() != DynamicRangeProfiles.STANDARD
 
+    /**
+     * The per-stream box means "apply the selected dynamic-range profile to this stream" (camera2 HDR
+     * is per OutputConfiguration), so its label follows the profile: "apply HLG10", "apply DV OEM"…
+     */
     private fun refreshHlgEnabled() {
         val hdr = wantHlg10()
+        val profileName = profileLabel(selectedProfile())
         rows.forEach { r ->
-            val enabled = hdr && r.format == ImageFormat.PRIVATE && r.is10BitCapable
+            val tenBit = r.format == ImageFormat.PRIVATE && r.is10BitCapable
+            val enabled = hdr && tenBit
             r.hlg10.isEnabled = enabled
+            r.hlg10.text = when {
+                !tenBit -> "8-bit only"
+                !hdr -> "SDR"
+                else -> "apply $profileName"
+            }
             if (!enabled) r.hlg10.isChecked = false
         }
     }
@@ -374,48 +388,64 @@ class SelectorActivity : AppCompatActivity() {
         return FeatureCombo(cameraIds[spinnerCameraId.selectedItemPosition], streams, fps, stab, selectedProfile())
     }
 
+    private fun selectedVideoSize(): com.mingjw.camera.core.combo.Dim? =
+        catalog?.recorderSizes?.getOrNull(spinnerVideoSize.selectedItemPosition)
+
     private fun onAnyChange() {
         val combo = assembleCombo() ?: return
         currentCombo = combo
         val summary = "${combo.toItsString()} · ${combo.fpsRange} · ${profileLabel(combo.dynamicRangeProfile)} · ${stabLabel(combo.stabilizationMode)}"
         val notes = combo.validationNotes()
         txtComboString.text = if (notes.isEmpty()) summary else "$summary\nnote: ${notes.joinToString(" · ")}"
+
+        // The recording-size spinner only matters when VIDEO mode has to add a recorder stream.
+        val recorderIdx = combo.streams.indexOfFirst { it.role == StreamRole.VIDEO }
+        val hasSizes = catalog?.recorderSizes?.isNotEmpty() == true
+        spinnerVideoSize.isEnabled = recorderIdx < 0 && hasSizes
+        lblVideoSize.text = if (recorderIdx >= 0)
+            "VIDEO mode recording size — using stream #$recorderIdx (${combo.streams[recorderIdx].size})"
+        else "VIDEO mode recording size (added when no recorder stream)"
+
         txtSupport.text = "HAL claims support: checking…"
         txtSupport.setTextColor(0xFFAAAAAA.toInt())
         ui.removeCallbacks(queryRunnable)
         ui.postDelayed(queryRunnable, 250)   // debounce: isSessionConfigurationSupported costs ms per call
     }
 
+    /** Queries the PHOTO combo and, when VIDEO mode would add a recorder stream, that effective combo too. */
     private fun runSupportQuery() {
         val combo = currentCombo ?: return
+        val videoCombo = selectedVideoSize()?.let { combo.withVideoStream(it) }?.takeIf { it !== combo }
         val seq = ++querySeq
         io.execute {
             val result = supportQuery.check(combo)
-            ui.post { if (seq == querySeq) showResult(result) }
+            val videoResult = videoCombo?.let { supportQuery.check(it) }
+            ui.post { if (seq == querySeq) showResult(result, videoCombo, videoResult) }
         }
     }
 
-    private fun showResult(result: SupportResult) {
+    private fun verdict(result: SupportResult): Pair<String, Int> = when (result) {
+        SupportResult.Supported -> "✅ SUPPORTED" to 0xFF4CAF50.toInt()
+        SupportResult.NotSupported -> "❌ NOT SUPPORTED" to 0xFFFF5252.toInt()
+        is SupportResult.Unavailable -> "UNKNOWN — ${result.reason}" to 0xFFAAAAAA.toInt()
+    }
+
+    private fun showResult(result: SupportResult, videoCombo: FeatureCombo?, videoResult: SupportResult?) {
         lastResult = result
-        when (result) {
-            SupportResult.Supported -> {
-                txtSupport.text = "HAL claims support: ✅ SUPPORTED  (isSessionConfigurationSupported)"
-                txtSupport.setTextColor(0xFF4CAF50.toInt()); btnOpen.text = "OPEN CAMERA"
-            }
-            SupportResult.NotSupported -> {
-                txtSupport.text = "HAL claims support: ❌ NOT SUPPORTED"
-                txtSupport.setTextColor(0xFFFF5252.toInt()); btnOpen.text = "OPEN ANYWAY"
-            }
-            is SupportResult.Unavailable -> {
-                txtSupport.text = "HAL claims support: UNKNOWN — ${result.reason}"
-                txtSupport.setTextColor(0xFFAAAAAA.toInt()); btnOpen.text = "OPEN CAMERA"
-            }
+        val (photoText, color) = verdict(result)
+        val lines = mutableListOf("HAL claims support: $photoText  (isSessionConfigurationSupported)")
+        if (videoCombo != null && videoResult != null) {
+            val added = videoCombo.streams.first { it.role == StreamRole.VIDEO }
+            lines += "VIDEO mode (+${added.toItsToken()}@recorder): ${verdict(videoResult).first}"
         }
+        txtSupport.text = lines.joinToString("\n")
+        txtSupport.setTextColor(color)
+        btnOpen.text = if (result == SupportResult.NotSupported) "OPEN ANYWAY" else "OPEN CAMERA"
     }
 
     private fun openCamera() {
         val combo = currentCombo ?: return
-        val videoSize = catalog?.recorderSizes?.getOrNull(spinnerVideoSize.selectedItemPosition)
+        val videoSize = selectedVideoSize()
         prefs.save(combo, videoSize)
         startActivity(Intent(this, MainActivity::class.java).apply {
             putExtra("camera_id", combo.cameraId)
