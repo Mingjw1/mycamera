@@ -20,8 +20,9 @@
         android:theme="@style/Theme.MyApplication">
 
         <activity
-            android:name=".SelectorActivity"
-            android:exported="true">
+            android:name=".LegacySelectorActivity"
+            android:exported="true"
+            android:label="Legacy Setup">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />

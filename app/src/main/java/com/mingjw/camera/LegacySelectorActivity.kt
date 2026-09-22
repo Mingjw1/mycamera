@@ -22,7 +22,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 
-class SelectorActivity : AppCompatActivity() {
+class LegacySelectorActivity : AppCompatActivity() {
 
     private lateinit var spinnerCameraId: Spinner
     private lateinit var spinnerPreviewRes: Spinner
@@ -40,7 +40,7 @@ class SelectorActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContentView(R.layout.activity_selector)
+        setContentView(R.layout.activity_legacy_selector)
 
         spinnerCameraId = findViewById(R.id.spinner_camera_id)
         spinnerPreviewRes = findViewById(R.id.spinner_preview_res)

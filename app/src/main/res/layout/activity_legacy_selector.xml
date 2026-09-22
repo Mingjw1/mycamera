@@ -15,7 +15,7 @@
             android:id="@+id/txt_selector_title"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:text="My Camera\nCapabilities &amp; Setup"
+            android:text="My Camera\nLegacy Setup"
             android:textColor="#FFFFFF"
             android:textSize="26sp"
             android:textStyle="bold"
