@@ -112,7 +112,7 @@ class StreamConfigurator(
                             sm.createOffscreenSurface(size)
                         } else {
                             recorderUsed = true
-                            val ok = recorder.prepareMediaRecorder(size, combo.fpsRange.upper, spec.hlg10)
+                            val ok = recorder.prepareMediaRecorder(size, combo.fpsRange.upper, combo.streamProfile(spec))
                             // Persistent input Surface: survives stop()/re-prepare, so the session is never rebuilt per take.
                             val recorderSurface = if (ok) recorder.activeSurface else null
                             if (recorderSurface != null) {
@@ -131,6 +131,7 @@ class StreamConfigurator(
                 spec to surface
             }
 
+            if (combo.previewVideoProfileMismatch()) notes += "preview/video dynamic range differ: preview won't match the file"
             Log.d("StreamConfigurator", "combo surfaces: ${combo.toSpecString()} notes=$notes")
             cameraEngine.startSession(combo, surfaces)
             return ComboSurfaces(surfaces, notes)
@@ -163,7 +164,7 @@ class StreamConfigurator(
             3 -> {
                 Log.d("StreamConfigurator", "Configuring Combo 3: Preview + Video Recording streams")
                 if (mediaRecorderSurface != null) {
-                    cameraEngine.startPreview(previewSurface, listOf(mediaRecorderSurface), isVideo = true)
+                    cameraEngine.startPreview(previewSurface, listOf(mediaRecorderSurface), isVideo = true, hdrSurfaces = setOf(mediaRecorderSurface))
                 } else {
                     cameraEngine.startPreview(previewSurface, emptyList(), isVideo = false)
                 }
@@ -177,7 +178,7 @@ class StreamConfigurator(
                         add(mediaRecorderSurface)
                     }
                 }
-                cameraEngine.startPreview(previewSurface, outputSurfaces, isVideo = true)
+                cameraEngine.startPreview(previewSurface, outputSurfaces, isVideo = true, hdrSurfaces = setOfNotNull(mediaRecorderSurface))
             }
             else -> {
                 // Default Tab Behavior
@@ -186,7 +187,7 @@ class StreamConfigurator(
                     cameraEngine.startPreview(previewSurface, listOf(captureSurface), isVideo = false)
                 } else {
                     if (mediaRecorderSurface != null) {
-                        cameraEngine.startPreview(previewSurface, listOf(mediaRecorderSurface), isVideo = true)
+                        cameraEngine.startPreview(previewSurface, listOf(mediaRecorderSurface), isVideo = true, hdrSurfaces = setOf(mediaRecorderSurface))
                     } else {
                         cameraEngine.startPreview(previewSurface, emptyList(), isVideo = false)
                     }

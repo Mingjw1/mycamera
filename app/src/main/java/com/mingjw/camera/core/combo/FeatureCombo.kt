@@ -86,6 +86,18 @@ data class FeatureCombo(
     fun toSpecString() = streams.joinToString("+") { it.toSpecToken() }
     fun hasVideoStream() = streams.any { it.role == StreamRole.VIDEO }
 
+    /** The dynamic-range profile a stream is configured with: the combo's profile if the stream opts in, else STANDARD. */
+    fun streamProfile(spec: StreamSpec): Long = if (spec.hlg10) dynamicRangeProfile else STANDARD_PROFILE
+
+    /** Profile of the on-screen stream; drives the window's HDR color mode. */
+    fun previewProfile(): Long = streams.firstOrNull { it.role == StreamRole.PREVIEW }?.let { streamProfile(it) } ?: STANDARD_PROFILE
+
+    /** True when the preview and the recording use different profiles, so what is on screen is not what is recorded. */
+    fun previewVideoProfileMismatch(): Boolean {
+        val video = streams.firstOrNull { it.role == StreamRole.VIDEO } ?: return false
+        return streams.any { it.role == StreamRole.PREVIEW } && previewProfile() != streamProfile(video)
+    }
+
     /**
      * VIDEO mode like the system camera: a dedicated recording stream while the preview keeps
      * running. Returns this combo unchanged if it already has a VIDEO stream; otherwise appends a
@@ -94,7 +106,7 @@ data class FeatureCombo(
     fun withVideoStream(size: Dim): FeatureCombo {
         if (hasVideoStream()) return this
         val lastPriv = streams.indexOfLast { it.format == ImageFormat.PRIVATE }
-        val hlg10 = dynamicRangeProfile != 1L /* DynamicRangeProfiles.STANDARD */ &&
+        val hlg10 = dynamicRangeProfile != STANDARD_PROFILE &&
             streams.any { it.format == ImageFormat.PRIVATE && it.hlg10 }
         val video = StreamSpec(ImageFormat.PRIVATE, size, StreamRole.VIDEO, ConsumerType.MEDIA_RECORDER, Formats.STREAM_USE_CASE_DEFAULT, hlg10)
         val newStreams = streams.toMutableList().apply { add(lastPriv + 1, video) }
@@ -115,6 +127,8 @@ data class FeatureCombo(
     }
 
     companion object {
+        private const val STANDARD_PROFILE = 1L // DynamicRangeProfiles.STANDARD
+
         /** ITS convention: the last PRIVATE stream records when there are two or more; everything else previews or reads. */
         fun defaultConsumers(formats: List<Int>): List<ConsumerType> {
             val privIndices = formats.indices.filter { formats[it] == ImageFormat.PRIVATE }

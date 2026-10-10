@@ -5,7 +5,9 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.pm.PackageManager
 import android.hardware.camera2.*
-import android.os.Build
+import android.hardware.camera2.params.DynamicRangeProfiles
+import android.hardware.camera2.params.OutputConfiguration
+import android.hardware.camera2.params.SessionConfiguration
 import android.os.Handler
 import android.util.Log
 import android.util.Size
@@ -88,7 +90,18 @@ class CameraEngine(private val context: Context, private val backgroundHandler: 
         }
     }
 
-    fun startPreview(previewSurface: Surface, otherSurfaces: List<Surface> = emptyList(), isVideo: Boolean = false) {
+    /**
+     * Legacy pipeline. Like the Dolby Vision capture reference app, preview and recording share one
+     * session: the preview and every surface in [hdrSurfaces] (the recorder) get the same
+     * dynamic-range profile, and the request is also sent as session parameters, so starting a
+     * recording changes nothing in the ISP pipeline. Other outputs (JPEG/YUV readers) stay STANDARD.
+     */
+    fun startPreview(
+        previewSurface: Surface,
+        otherSurfaces: List<Surface> = emptyList(),
+        isVideo: Boolean = false,
+        hdrSurfaces: Set<Surface> = emptySet()
+    ) {
         val camera = cameraDevice ?: return
         try {
             val template = if (isVideo) CameraDevice.TEMPLATE_RECORD else CameraDevice.TEMPLATE_PREVIEW
@@ -110,43 +123,28 @@ class CameraEngine(private val context: Context, private val backgroundHandler: 
 
             zoomController.applyZoom(zoomController.getGlobalZoom(), builder)
 
-            val sessionSurfaces = mutableListOf(previewSurface)
-            sessionSurfaces.addAll(otherSurfaces)
-
             val stateCallback = object : CameraCaptureSession.StateCallback() {
                 override fun onConfigured(session: CameraCaptureSession) {
                     captureSession = session
                     updateRepeatingRequest()
                 }
                 override fun onConfigureFailed(session: CameraCaptureSession) {
-                    Log.e("CameraEngine", "Failed to configure session")
+                    Log.e("CameraEngine", "Failed to configure session (hdrProfile=$selectedHdrProfile)")
                 }
             }
 
-            // 3. Modern 10-bit HDR Configuration via OutputConfiguration & SessionConfiguration
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && selectedHdrProfile != 1L) {
-                val outputConfigs = mutableListOf<android.hardware.camera2.params.OutputConfiguration>()
-                
-                val previewConfig = android.hardware.camera2.params.OutputConfiguration(previewSurface)
-                previewConfig.dynamicRangeProfile = selectedHdrProfile
-                outputConfigs.add(previewConfig)
-
-                otherSurfaces.forEach { surface ->
-                    val otherConfig = android.hardware.camera2.params.OutputConfiguration(surface)
-                    otherConfig.dynamicRangeProfile = selectedHdrProfile
-                    outputConfigs.add(otherConfig)
+            // 3. Same 10-bit dynamic-range profile on preview + recorder; readers stay SDR
+            val outputConfigs = (listOf(previewSurface) + otherSurfaces).map { surface ->
+                OutputConfiguration(surface).apply {
+                    dynamicRangeProfile = if (surface === previewSurface || surface in hdrSurfaces) selectedHdrProfile
+                        else DynamicRangeProfiles.STANDARD
                 }
-
-                val sessionConfig = android.hardware.camera2.params.SessionConfiguration(
-                    android.hardware.camera2.params.SessionConfiguration.SESSION_REGULAR,
-                    outputConfigs,
-                    context.mainExecutor,
-                    stateCallback
-                )
-                camera.createCaptureSession(sessionConfig)
-            } else {
-                camera.createCaptureSession(sessionSurfaces, stateCallback, backgroundHandler)
             }
+            val sessionConfig = SessionConfiguration(
+                SessionConfiguration.SESSION_REGULAR, outputConfigs, context.mainExecutor, stateCallback
+            )
+            sessionConfig.setSessionParameters(builder.build())
+            camera.createCaptureSession(sessionConfig)
         } catch (e: Exception) {
             Log.e("CameraEngine", "Failed to start preview", e)
         }

@@ -4,8 +4,8 @@ import android.Manifest
 import android.app.Activity
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.hardware.camera2.params.DynamicRangeProfiles
 import android.media.MediaCodec
-import android.media.MediaCodecInfo
 import android.media.MediaRecorder
 import android.os.Build
 import android.os.Environment
@@ -14,6 +14,8 @@ import android.util.Size
 import android.view.Surface
 import android.widget.Toast
 import androidx.core.app.ActivityCompat
+import com.mingjw.camera.core.combo.EncoderSupport
+import com.mingjw.camera.core.combo.HdrEncoderPolicy
 import java.io.File
 import java.util.Locale
 import java.util.concurrent.Executors
@@ -41,7 +43,7 @@ class VideoRecorderController(
     @Volatile var recordingStartMillis = 0L
         private set
 
-    private data class PrepareParams(val size: Size, val fps: Int, val hlg10: Boolean, val orientationHint: Int)
+    private data class PrepareParams(val size: Size, val fps: Int, val dynamicRangeProfile: Long, val orientationHint: Int)
 
     /** setOrientationHint value for the device's current attitude (CameraEngine.currentCaptureOrientation). */
     var orientationHintProvider: () -> Int = { 0 }
@@ -61,11 +63,16 @@ class VideoRecorderController(
     }
 
     /**
-     * Prepares a recorder for [videoSize] at [fps] on the persistent input Surface. Returns false
-     * (after a Toast) if the encoder refuses the configuration, e.g. HEVC Main10 unavailable when
-     * [hlg10] is requested. Safe to call from any thread.
+     * Prepares a recorder for [videoSize] at [fps] on the persistent input Surface. The encoder
+     * follows the camera stream's [dynamicRangeProfile] (HdrEncoderPolicy), so the file carries the
+     * same transfer function the preview shows. Returns false (after a Toast) if the encoder refuses
+     * the configuration. Safe to call from any thread.
      */
-    fun prepareMediaRecorder(videoSize: Size?, fps: Int = 30, hlg10: Boolean = false): Boolean {
+    fun prepareMediaRecorder(
+        videoSize: Size?,
+        fps: Int = 30,
+        dynamicRangeProfile: Long = DynamicRangeProfiles.STANDARD
+    ): Boolean {
         if (videoSize == null) return false
         val hasAudioPermission = ActivityCompat.checkSelfPermission(activity, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         if (!hasAudioPermission) {
@@ -81,6 +88,10 @@ class VideoRecorderController(
         mediaRecorder = null
         val surface = persistentSurface ?: MediaCodec.createPersistentInputSurface().also { persistentSurface = it }
         val orientationHint = orientationHintProvider()
+        val encoder = HdrEncoderPolicy.choose(
+            dynamicRangeProfile, videoSize.width, videoSize.height, fps, EncoderSupport.hasDolbyVisionEncoder
+        )
+        val desc = "${videoSize.width}x${videoSize.height}@$fps profile=$dynamicRangeProfile → ${encoder.label}"
 
         return try {
             @Suppress("DEPRECATION")
@@ -95,24 +106,19 @@ class VideoRecorderController(
                 setVideoEncodingBitRate(bitRateFor(videoSize.width, videoSize.height, fps))
                 setVideoFrameRate(fps)
                 setVideoSize(videoSize.width, videoSize.height)
-                if (hlg10) {
-                    setVideoEncoder(MediaRecorder.VideoEncoder.HEVC)
-                    setVideoEncodingProfileLevel(
-                        MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10,
-                        MediaCodecInfo.CodecProfileLevel.HEVCMainTierLevel51
-                    )
-                } else {
-                    setVideoEncoder(MediaRecorder.VideoEncoder.H264)
+                setVideoEncoder(encoder.encoder)
+                if (encoder.profile != null && encoder.level != null) {
+                    setVideoEncodingProfileLevel(encoder.profile, encoder.level)
                 }
                 setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
                 setOrientationHint(orientationHint) // file plays upright the way the preview looked
                 prepare()
             }
-            lastPrepare = PrepareParams(videoSize, fps, hlg10, orientationHint)
-            Log.d("VideoRecorderController", "prepared ${videoSize.width}x${videoSize.height}@$fps hlg10=$hlg10 orientationHint=$orientationHint")
+            lastPrepare = PrepareParams(videoSize, fps, dynamicRangeProfile, orientationHint)
+            Log.d("VideoRecorderController", "prepared $desc orientationHint=$orientationHint")
             true
         } catch (e: Exception) {
-            Log.e("VideoRecorderController", "MediaRecorder prepare failed (${videoSize.width}x${videoSize.height}@$fps hlg10=$hlg10)", e)
+            Log.e("VideoRecorderController", "MediaRecorder prepare failed ($desc)", e)
             activity.runOnUiThread {
                 Toast.makeText(activity, "Recorder prepare failed: ${e.message}", Toast.LENGTH_LONG).show()
             }
@@ -160,7 +166,7 @@ class VideoRecorderController(
                 // on the same persistent Surface first (session untouched) so the file matches the preview.
                 val toStart = if (params != null && params.orientationHint != wantedHint) {
                     Log.d("VideoRecorderController", "orientation changed ${params.orientationHint}→$wantedHint, re-preparing")
-                    if (prepareMediaRecorder(params.size, params.fps, params.hlg10)) mediaRecorder else null
+                    if (prepareMediaRecorder(params.size, params.fps, params.dynamicRangeProfile)) mediaRecorder else null
                 } else recorder
                 (toStart ?: throw IllegalStateException("re-prepare failed")).start()
             } catch (e: Exception) {
@@ -195,7 +201,7 @@ class VideoRecorderController(
                 Log.e("VideoRecorderController", "Record stop failed (no frames?)", e)
             }
             try { recorder.release() } catch (_: Exception) {}
-            if (params != null) prepareMediaRecorder(params.size, params.fps, params.hlg10)
+            if (params != null) prepareMediaRecorder(params.size, params.fps, params.dynamicRangeProfile)
             busy = false
             file?.let { f ->
                 mediaRepo.saveVideo(f) { thumbnail -> activity.runOnUiThread { onVideoSaved(thumbnail) } }

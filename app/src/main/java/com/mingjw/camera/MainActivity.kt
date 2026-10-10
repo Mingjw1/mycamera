@@ -3,10 +3,12 @@ package com.mingjw.camera
 import android.Manifest
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.graphics.Matrix
 import android.graphics.SurfaceTexture
 import android.hardware.camera2.*
+import android.hardware.camera2.params.DynamicRangeProfiles
 import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
@@ -305,6 +307,22 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
         return combo.withVideoStream(videoSize)
     }
 
+    /**
+     * HDR preview buffers (HLG / HDR10 / DV) are only shown with their real range when the window is
+     * in HDR color mode; in the default mode they are composited as SDR and look flat/grey, so the
+     * preview no longer matches the file. SDR sessions put the window back to default.
+     */
+    private fun applyWindowHdrMode(previewProfile: Long) {
+        val mode = if (previewProfile != DynamicRangeProfiles.STANDARD) ActivityInfo.COLOR_MODE_HDR
+            else ActivityInfo.COLOR_MODE_DEFAULT
+        runOnUiThread {
+            if (window.colorMode != mode) {
+                window.colorMode = mode
+                Log.d("MainActivity", "window colorMode=$mode (preview profile=$previewProfile)")
+            }
+        }
+    }
+
     /** Center-crop the preview buffer into the fixed TextureView: never stretch, never letterbox. */
     private fun applyPreviewTransform() {
         val size = currentPreviewSize ?: return
@@ -342,7 +360,7 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
     }
 
     private fun describeFeatures(combo: FeatureCombo): String {
-        val hdr = if (combo.dynamicRangeProfile == android.hardware.camera2.params.DynamicRangeProfiles.STANDARD) "SDR" else "HLG10/HDR(${combo.dynamicRangeProfile})"
+        val hdr = if (combo.dynamicRangeProfile == DynamicRangeProfiles.STANDARD) "SDR" else "HLG10/HDR(${combo.dynamicRangeProfile})"
         val eis = when (combo.stabilizationMode) {
             CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_ON -> "EIS ON"
             CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_PREVIEW_STABILIZATION -> "EIS PREVIEW"
@@ -358,7 +376,10 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
         modeVideo.setTextColor(if (mode == CameraMode.VIDEO) 0xFFFFCC00.toInt() else 0xFFFFFFFF.toInt())
         updateShutterButton(recording = false)
         if (mode == CameraMode.VIDEO && launchManager.featureCombo == null) {
-            recorderController.prepareMediaRecorder(cameraEngine.streamManager.getVideoSize())
+            // Encoder must match the profile the legacy session streams with (HLG/DV/HDR10), not always H.264.
+            recorderController.prepareMediaRecorder(
+                cameraEngine.streamManager.getVideoSize(), dynamicRangeProfile = launchManager.hdrProfile
+            )
         }
         closeAndReopen()
     }
@@ -500,6 +521,7 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
             val previewSpec = combo.streams.firstOrNull { it.role == StreamRole.PREVIEW } ?: combo.streams.first()
             val autoVideo = combo !== launchManager.featureCombo
             currentPreviewSize = previewSpec.size.toSize()
+            applyWindowHdrMode(combo.previewProfile())
             runOnUiThread {
                 txtResInfo.text = combo.toItsString()
                 txtHudCombo.text = "${combo.toItsString()}\n${describeFeatures(combo)}" +
@@ -533,6 +555,7 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
         val captureSize = cameraEngine.streamManager.getCaptureSize()
         
         currentPreviewSize = previewSize
+        applyWindowHdrMode(launchManager.hdrProfile) // legacy preview always carries the launch profile
         runOnUiThread {
             txtResInfo.text = "Pre: ${previewSize.width}x${previewSize.height} | Cap: ${captureSize?.width}x${captureSize?.height}"
             txtHudCombo.text = "legacy pipeline"

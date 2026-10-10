@@ -15,6 +15,18 @@ object EncoderSupport {
             ?.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC)?.videoCapabilities
     }
 
+    /** A Dolby Vision encoder that offers Profile 8 (dvhe.st) — what MediaRecorder.VideoEncoder.DOLBY_VISION needs. */
+    val hasDolbyVisionEncoder: Boolean by lazy {
+        MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.any { info ->
+            info.isEncoder && info.supportedTypes.any { t ->
+                t.equals(MediaFormat.MIMETYPE_VIDEO_DOLBY_VISION, ignoreCase = true) &&
+                    info.getCapabilitiesForType(t).profileLevels.any {
+                        it.profile == MediaCodecInfo.CodecProfileLevel.DolbyVisionProfileDvheSt
+                    }
+            }
+        }
+    }
+
     /** True when no encoder information is available, so callers never filter everything out. */
     fun isAvcSizeSupported(size: Dim): Boolean {
         val caps = avcCapabilities ?: return true

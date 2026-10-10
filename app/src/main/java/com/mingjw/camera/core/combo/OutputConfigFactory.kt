@@ -31,7 +31,7 @@ object OutputConfigFactory {
         decorate(OutputConfiguration(surface), spec, dynamicRangeProfile)
 
     private fun decorate(cfg: OutputConfiguration, spec: StreamSpec, dynamicRangeProfile: Long): OutputConfiguration {
-        cfg.dynamicRangeProfile = if (spec.hlg10) dynamicRangeProfile else DynamicRangeProfiles.STANDARD
+        cfg.dynamicRangeProfile = if (spec.hlg10) dynamicRangeProfile else DynamicRangeProfiles.STANDARD // == FeatureCombo.streamProfile
         if (spec.streamUseCase != Formats.STREAM_USE_CASE_DEFAULT) cfg.streamUseCase = spec.streamUseCase
         return cfg
     }
