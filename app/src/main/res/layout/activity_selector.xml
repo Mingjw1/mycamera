@@ -58,6 +58,17 @@
                 android:textSize="11sp"
                 android:fontFamily="monospace" />
 
+            <Button
+                android:id="@+id/btn_physical_test"
+                android:layout_width="match_parent"
+                android:layout_height="42dp"
+                android:layout_marginTop="8dp"
+                android:text="🔍 PHYSICAL MULTI-CAMERA TEST"
+                android:textColor="#FFFFFF"
+                android:backgroundTint="#2E7D32"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+
             <!-- Stream combination -->
             <TextView style="@style/ComboSectionLabel" android:text="Stream combination (HAL mandatory tables)" />
             <Spinner android:id="@+id/spinner_shape" style="@style/ComboSpinner" />

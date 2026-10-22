@@ -1,0 +1,901 @@
+package com.mingjw.camera
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.content.Context
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.ImageFormat
+import android.graphics.Matrix
+import android.graphics.SurfaceTexture
+import android.hardware.camera2.*
+import android.hardware.camera2.params.OutputConfiguration
+import android.hardware.camera2.params.SessionConfiguration
+import android.media.ExifInterface
+import android.media.ImageReader
+import android.os.Bundle
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.Looper
+import android.os.SystemClock
+import android.util.Log
+import android.util.Range
+import android.util.Size
+import android.view.Surface
+import android.view.TextureView
+import android.view.View
+import android.widget.*
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import com.mingjw.camera.core.ImageUtils
+import com.mingjw.camera.core.MediaRepository
+import com.mingjw.camera.core.ThumbnailPolicy
+import com.mingjw.camera.core.combo.JpegOrientation
+import com.mingjw.camera.core.combo.PreviewTransform
+import com.mingjw.camera.core.combo.ZoomMapping
+import com.mingjw.camera.core.physical.*
+import java.io.ByteArrayInputStream
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+class PhysicalMultiCameraActivity : AppCompatActivity() {
+
+    companion object {
+        const val EXTRA_CAMERA_ID = "extra_camera_id"
+        private const val TAG = "PhysicalMultiCamAct"
+        private const val PERMISSIONS_REQUEST_CODE = 2001
+    }
+
+    private lateinit var cameraManager: CameraManager
+    private lateinit var mediaRepo: MediaRepository
+
+    // UI elements
+    private lateinit var spinnerBaseCamera: Spinner
+    private lateinit var txtCameraStatusBadge: TextView
+    private lateinit var texturePreview: TextureView
+    private lateinit var txtActivePhysicalLens: TextView
+    private lateinit var txtPreviewMeta: TextView
+    private lateinit var txtZoomLabel: TextView
+    private lateinit var txtZoomMin: TextView
+    private lateinit var txtZoomMax: TextView
+    private lateinit var seekZoom: SeekBar
+    private lateinit var btnQuickZoom1: Button
+    private lateinit var btnQuickZoom2: Button
+    private lateinit var btnQuickZoom3: Button
+    private lateinit var rgCaptureTargets: RadioGroup
+    private lateinit var spinnerStillResolution: Spinner
+    private lateinit var btnTakePicture: Button
+    private lateinit var txtCaptureSummary: TextView
+    private lateinit var txtPhysicalMetadataDetails: TextView
+    private lateinit var containerThumbnails: LinearLayout
+    private lateinit var txtLogConsole: TextView
+    private lateinit var btnClearLog: Button
+
+    // Camera2 State
+    private var backgroundThread: HandlerThread? = null
+    private var backgroundHandler: Handler? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    private var currentLogicalId: String = "0"
+    private var logicalInfo: LogicalCameraInfo? = null
+    private var cameraDevice: CameraDevice? = null
+    private var captureSession: CameraCaptureSession? = null
+    private var previewRequestBuilder: CaptureRequest.Builder? = null
+
+    // Streams & Readers
+    private var previewSurface: Surface? = null
+    private var previewSize = Size(1920, 1080)
+    private var selectedTarget: PhysicalCaptureTarget = PhysicalCaptureTarget.Logical
+    private var selectedStillSize: Size = Size(1920, 1080)
+
+    // Image Readers pool: Map of target key -> ImageReader
+    private val activeImageReaders = mutableMapOf<String, ImageReader>()
+
+    // Zoom state
+    private var zoomRange = Range(1.0f, 10.0f)
+    private var currentZoom = 1.0f
+
+    // Time formatter for log console
+    private val timeFormat = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContentView(R.layout.activity_physical_multi_camera)
+
+        // Edge-to-edge support
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        ViewCompat.setOnApplyWindowInsetsListener(findViewById(R.id.root)) { v, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+            v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            insets
+        }
+
+        cameraManager = getSystemService(Context.CAMERA_SERVICE) as CameraManager
+        mediaRepo = MediaRepository(this)
+
+        initViews()
+        setupListeners()
+
+        val initialId = intent.getStringExtra(EXTRA_CAMERA_ID) ?: "0"
+        loadCameraList(initialId)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        startBackgroundThread()
+        if (texturePreview.isAvailable) {
+            setupPreviewTransform(texturePreview.width, texturePreview.height)
+            reopenCameraAndSession()
+        } else {
+            texturePreview.surfaceTextureListener = surfaceTextureListener
+        }
+    }
+
+    override fun onPause() {
+        closeCamera()
+        stopBackgroundThread()
+        super.onPause()
+    }
+
+    private fun startBackgroundThread() {
+        val thread = HandlerThread("PhysicalCameraBg").also { it.start() }
+        backgroundThread = thread
+        backgroundHandler = Handler(thread.looper)
+    }
+
+    private fun stopBackgroundThread() {
+        backgroundThread?.quitSafely()
+        try {
+            backgroundThread?.join()
+            backgroundThread = null
+            backgroundHandler = null
+        } catch (e: InterruptedException) {
+            Log.e(TAG, "Error stopping background thread", e)
+        }
+    }
+
+    private fun initViews() {
+        findViewById<ImageButton>(R.id.btn_back).setOnClickListener { finish() }
+        spinnerBaseCamera = findViewById(R.id.spinner_base_camera)
+        txtCameraStatusBadge = findViewById(R.id.txt_camera_status_badge)
+        texturePreview = findViewById(R.id.texture_preview)
+        txtActivePhysicalLens = findViewById(R.id.txt_active_physical_lens)
+        txtPreviewMeta = findViewById(R.id.txt_preview_meta)
+        txtZoomLabel = findViewById(R.id.txt_zoom_label)
+        txtZoomMin = findViewById(R.id.txt_zoom_min)
+        txtZoomMax = findViewById(R.id.txt_zoom_max)
+        seekZoom = findViewById(R.id.seek_zoom)
+        btnQuickZoom1 = findViewById(R.id.btn_quick_zoom_1)
+        btnQuickZoom2 = findViewById(R.id.btn_quick_zoom_2)
+        btnQuickZoom3 = findViewById(R.id.btn_quick_zoom_3)
+        rgCaptureTargets = findViewById(R.id.rg_capture_targets)
+        spinnerStillResolution = findViewById(R.id.spinner_still_resolution)
+        btnTakePicture = findViewById(R.id.btn_take_picture)
+        txtCaptureSummary = findViewById(R.id.txt_capture_summary)
+        txtPhysicalMetadataDetails = findViewById(R.id.txt_physical_metadata_details)
+        containerThumbnails = findViewById(R.id.container_thumbnails)
+        txtLogConsole = findViewById(R.id.txt_log_console)
+        btnClearLog = findViewById(R.id.btn_clear_log)
+    }
+
+    private fun setupListeners() {
+        btnClearLog.setOnClickListener { txtLogConsole.text = "" }
+
+        seekZoom.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                if (fromUser) {
+                    val ratio = ZoomMapping.toZoom(progress, seekZoom.max, zoomRange.lower, zoomRange.upper)
+                    applyZoom(ratio)
+                }
+            }
+            override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+            override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+        })
+
+        btnTakePicture.setOnClickListener {
+            performStillCapture()
+        }
+    }
+
+    private val surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+        override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
+            setupPreviewTransform(width, height)
+            reopenCameraAndSession()
+        }
+
+        override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {
+            setupPreviewTransform(width, height)
+        }
+
+        override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean = true
+        override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {}
+    }
+
+    private fun setupPreviewTransform(viewWidth: Int, viewHeight: Int) {
+        val rotation = display?.rotation ?: 0
+        val transform = PreviewTransform.centerCrop(viewWidth, viewHeight, previewSize.width, previewSize.height, rotation)
+        val matrix = Matrix().apply {
+            setScale(transform.scaleX, transform.scaleY, viewWidth / 2f, viewHeight / 2f)
+            postRotate(transform.rotation, viewWidth / 2f, viewHeight / 2f)
+        }
+        texturePreview.setTransform(matrix)
+    }
+
+    // ---------- Camera Enumeration & Target Population ----------
+
+    private fun loadCameraList(initialId: String) {
+        val ids = cameraManager.cameraIdList.toList()
+        val adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, ids.map { "Camera ID $it" })
+        spinnerBaseCamera.adapter = adapter
+
+        val initialIdx = ids.indexOf(initialId).coerceAtLeast(0)
+        spinnerBaseCamera.setSelection(initialIdx)
+
+        spinnerBaseCamera.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                val selectedId = ids[position]
+                if (selectedId != currentLogicalId) {
+                    currentLogicalId = selectedId
+                    switchLogicalCamera(selectedId)
+                }
+            }
+            override fun onNothingSelected(parent: AdapterView<*>?) {}
+        }
+
+        currentLogicalId = ids.getOrNull(initialIdx) ?: "0"
+        switchLogicalCamera(currentLogicalId)
+    }
+
+    private fun switchLogicalCamera(cameraId: String) {
+        log("Inspecting Camera ID $cameraId...")
+        val info = PhysicalCameraDiscovery.queryCamera(cameraManager, cameraId)
+        logicalInfo = info
+
+        // Update zoom range
+        val chars = cameraManager.getCameraCharacteristics(cameraId)
+        zoomRange = chars.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)
+            ?: Range(1.0f, chars.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM) ?: 1.0f)
+        currentZoom = 1.0f.coerceIn(zoomRange.lower, zoomRange.upper)
+        syncZoomUi()
+
+        if (zoomRange.lower < 1.0f) {
+            btnQuickZoom1.text = ZoomMapping.label(zoomRange.lower)
+            btnQuickZoom1.setOnClickListener { applyZoom(zoomRange.lower) }
+            btnQuickZoom2.text = "1x"
+            btnQuickZoom2.setOnClickListener { applyZoom(1.0f) }
+            btnQuickZoom3.text = "2x"
+            btnQuickZoom3.setOnClickListener { applyZoom(2.0f.coerceIn(zoomRange.lower, zoomRange.upper)) }
+        } else {
+            btnQuickZoom1.text = "1x"
+            btnQuickZoom1.setOnClickListener { applyZoom(1.0f) }
+            btnQuickZoom2.text = "2x"
+            btnQuickZoom2.setOnClickListener { applyZoom(2.0f.coerceIn(zoomRange.lower, zoomRange.upper)) }
+            btnQuickZoom3.text = "5x"
+            btnQuickZoom3.setOnClickListener { applyZoom(5.0f.coerceIn(zoomRange.lower, zoomRange.upper)) }
+        }
+
+        // Update status badge
+        if (info.isLogicalMultiCamera) {
+            txtCameraStatusBadge.text = "�?LOGICAL MULTI-CAM (${info.physicalCameras.size} Physicals: ${info.physicalCameras.joinToString { it.id }})"
+            txtCameraStatusBadge.setTextColor(0xFF00E676.toInt())
+            log("Camera $cameraId is LOGICAL. Physical sub-cameras: ${info.physicalCameras.map { it.displayName }}")
+        } else {
+            txtCameraStatusBadge.text = "�?STANDALONE SENSOR (Not a logical multi-camera)"
+            txtCameraStatusBadge.setTextColor(0xFFFFB300.toInt())
+            log("Camera $cameraId is NOT a logical multi-camera. Only standard capture supported.")
+        }
+
+        populateTargetOptions(info)
+        reopenCameraAndSession()
+    }
+
+    private fun populateTargetOptions(info: LogicalCameraInfo) {
+        rgCaptureTargets.removeAllViews()
+
+        // 1. Logical Option
+        val rbLogical = RadioButton(this).apply {
+            id = View.generateViewId()
+            text = "Logical Camera (Default HAL Fusion)"
+            setTextColor(0xFFFFFFFF.toInt())
+            textSize = 13f
+            tag = PhysicalCaptureTarget.Logical
+            isChecked = true
+        }
+        rgCaptureTargets.addView(rbLogical)
+
+        // 2. Physical Sub-Camera Options
+        for (phys in info.physicalCameras) {
+            val rbPhys = RadioButton(this).apply {
+                id = View.generateViewId()
+                text = "${phys.displayName} [setPhysicalCameraId('${phys.id}')]"
+                setTextColor(0xFFFFFFFF.toInt())
+                textSize = 13f
+                tag = PhysicalCaptureTarget.SinglePhysical(phys.id)
+            }
+            rgCaptureTargets.addView(rbPhys)
+        }
+
+        // 3. Concurrent All Option (if at least 2 physical cameras)
+        if (info.physicalCameras.size >= 2) {
+            val rbConcurrent = RadioButton(this).apply {
+                id = View.generateViewId()
+                text = "Concurrent Sync Capture (All ${info.physicalCameras.size} Physical Cameras)"
+                setTextColor(0xFFFFCC00.toInt())
+                textSize = 13f
+                tag = PhysicalCaptureTarget.ConcurrentAll
+            }
+            rgCaptureTargets.addView(rbConcurrent)
+        }
+
+        selectedTarget = PhysicalCaptureTarget.Logical
+        updateResolutionSpinner()
+
+        rgCaptureTargets.setOnCheckedChangeListener { group, checkedId ->
+            val checkedRb = group.findViewById<RadioButton>(checkedId) ?: return@setOnCheckedChangeListener
+            val target = checkedRb.tag as? PhysicalCaptureTarget ?: PhysicalCaptureTarget.Logical
+            selectedTarget = target
+            log("Selected target changed: $target")
+            updateResolutionSpinner()
+            reconfigureSession()
+        }
+    }
+
+    private fun updateResolutionSpinner() {
+        val info = logicalInfo ?: return
+        val availableSizes = when (val target = selectedTarget) {
+            is PhysicalCaptureTarget.Logical -> info.supportedJpegSizes
+            is PhysicalCaptureTarget.SinglePhysical -> {
+                val phys = info.physicalCameras.firstOrNull { it.id == target.physicalCameraId }
+                phys?.supportedJpegSizes ?: info.supportedJpegSizes
+            }
+            is PhysicalCaptureTarget.ConcurrentAll -> {
+                // Intersect or find compatible sizes across all physical cameras
+                val allSizes = info.physicalCameras.map { it.supportedJpegSizes.toSet() }
+                if (allSizes.isNotEmpty()) {
+                    val common = allSizes.reduce { acc, set -> acc.intersect(set) }.toList()
+                    if (common.isNotEmpty()) common else info.supportedJpegSizes
+                } else info.supportedJpegSizes
+            }
+        }.sortedByDescending { it.width * it.height }
+
+        val sizeStrings = availableSizes.map { "${it.width}x${it.height} (${String.format(Locale.US, "%.1fMP", it.width * it.height / 1_000_000f)})" }
+        spinnerStillResolution.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, sizeStrings)
+
+        // Select sensible default (e.g. 12MP or first)
+        val defaultIdx = availableSizes.indexOfFirst { it.width in 3840..4200 }.coerceAtLeast(0)
+        spinnerStillResolution.setSelection(defaultIdx)
+        selectedStillSize = availableSizes.getOrNull(defaultIdx) ?: Size(1920, 1080)
+
+        spinnerStillResolution.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                val newSize = availableSizes.getOrNull(position) ?: return
+                if (newSize != selectedStillSize) {
+                    selectedStillSize = newSize
+                    log("Resolution changed to ${newSize.width}x${newSize.height}")
+                    reconfigureSession()
+                }
+            }
+            override fun onNothingSelected(parent: AdapterView<*>?) {}
+        }
+    }
+
+    // ---------- Camera Opening & Session Setup ----------
+
+    private fun reopenCameraAndSession() {
+        closeCamera()
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.CAMERA), PERMISSIONS_REQUEST_CODE)
+            return
+        }
+        openCamera()
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun openCamera() {
+        val handler = backgroundHandler ?: return
+        log("Opening camera $currentLogicalId...")
+        try {
+            cameraManager.openCamera(currentLogicalId, object : CameraDevice.StateCallback() {
+                override fun onOpened(camera: CameraDevice) {
+                    cameraDevice = camera
+                    log("Camera $currentLogicalId opened successfully.")
+                    mainHandler.post { reconfigureSession() }
+                }
+                override fun onDisconnected(camera: CameraDevice) {
+                    log("Camera $currentLogicalId disconnected.")
+                    closeCamera()
+                }
+                override fun onError(camera: CameraDevice, error: Int) {
+                    log("Camera $currentLogicalId onError: $error")
+                    closeCamera()
+                }
+            }, handler)
+        } catch (e: Exception) {
+            log("Failed to open camera $currentLogicalId: ${e.message}")
+        }
+    }
+
+    private fun reconfigureSession() {
+        val camera = cameraDevice ?: return
+        val texture = texturePreview.surfaceTexture ?: return
+        val handler = backgroundHandler ?: return
+
+        // Clean up previous readers & session
+        captureSession?.close()
+        captureSession = null
+        activeImageReaders.values.forEach { it.close() }
+        activeImageReaders.clear()
+
+        log("Configuring session for Target: $selectedTarget, Still Size: ${selectedStillSize.width}x${selectedStillSize.height}...")
+
+        // 1. Preview OutputConfiguration (Logical stream)
+        texture.setDefaultBufferSize(previewSize.width, previewSize.height)
+        val surface = Surface(texture)
+        previewSurface = surface
+        val previewConfig = OutputConfiguration(surface)
+
+        val outputConfigs = mutableListOf(previewConfig)
+
+        // 2. Still OutputConfigurations
+        when (val target = selectedTarget) {
+            is PhysicalCaptureTarget.Logical -> {
+                val reader = ImageReader.newInstance(selectedStillSize.width, selectedStillSize.height, ImageFormat.JPEG, 2)
+                activeImageReaders["logical"] = reader
+                val stillConfig = OutputConfiguration(reader.surface)
+                outputConfigs.add(stillConfig)
+                log("Added logical still stream: ${selectedStillSize.width}x${selectedStillSize.height}")
+            }
+            is PhysicalCaptureTarget.SinglePhysical -> {
+                val reader = ImageReader.newInstance(selectedStillSize.width, selectedStillSize.height, ImageFormat.JPEG, 2)
+                activeImageReaders[target.physicalCameraId] = reader
+                val stillConfig = OutputConfiguration(reader.surface).apply {
+                    setPhysicalCameraId(target.physicalCameraId)
+                }
+                outputConfigs.add(stillConfig)
+                log("Added physical still stream bound to ID ${target.physicalCameraId}: ${selectedStillSize.width}x${selectedStillSize.height}")
+            }
+            is PhysicalCaptureTarget.ConcurrentAll -> {
+                val info = logicalInfo
+                info?.physicalCameras?.forEach { phys ->
+                    val size = phys.supportedJpegSizes.firstOrNull { it == selectedStillSize }
+                        ?: phys.supportedJpegSizes.firstOrNull() ?: selectedStillSize
+                    val reader = ImageReader.newInstance(size.width, size.height, ImageFormat.JPEG, 2)
+                    activeImageReaders[phys.id] = reader
+                    val stillConfig = OutputConfiguration(reader.surface).apply {
+                        setPhysicalCameraId(phys.id)
+                    }
+                    outputConfigs.add(stillConfig)
+                    log("Added concurrent physical stream for ID ${phys.id}: ${size.width}x${size.height}")
+                }
+            }
+        }
+
+        val sessionConfig = SessionConfiguration(
+            SessionConfiguration.SESSION_REGULAR,
+            outputConfigs,
+            mainExecutor,
+            object : CameraCaptureSession.StateCallback() {
+                override fun onConfigured(session: CameraCaptureSession) {
+                    captureSession = session
+                    log("CaptureSession CONFIGURED successfully!")
+                    startRepeatingPreview()
+                }
+                override fun onConfigureFailed(session: CameraCaptureSession) {
+                    val errorMsg = "CaptureSession configuration FAILED on Camera $currentLogicalId with target $selectedTarget! HAL rejected physical stream combination."
+                    log("ERROR: $errorMsg")
+                    mainHandler.post {
+                        txtCaptureSummary.text = errorMsg
+                        txtCaptureSummary.setTextColor(0xFFFF5252.toInt())
+                        Toast.makeText(this@PhysicalMultiCameraActivity, errorMsg, Toast.LENGTH_LONG).show()
+                        // Exception removed to prevent app crash
+                    }
+                }
+            }
+        )
+
+        try {
+            camera.createCaptureSession(sessionConfig)
+        } catch (e: Exception) {
+            log("Exception creating session: ${e.message}")
+        }
+    }
+
+    private fun startRepeatingPreview() {
+        val camera = cameraDevice ?: return
+        val session = captureSession ?: return
+        val surface = previewSurface ?: return
+        val handler = backgroundHandler ?: return
+
+        try {
+            val builder = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
+            builder.addTarget(surface)
+            builder.set(CaptureRequest.CONTROL_ZOOM_RATIO, currentZoom)
+            previewRequestBuilder = builder
+
+            session.setRepeatingRequest(builder.build(), previewCaptureCallback, handler)
+        } catch (e: Exception) {
+            log("Failed to start repeating preview: ${e.message}")
+        }
+    }
+
+    private val previewCaptureCallback = object : CameraCaptureSession.CaptureCallback() {
+        override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
+            val activePhysicalId = result.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID)
+            val zoom = result.get(CaptureResult.CONTROL_ZOOM_RATIO) ?: currentZoom
+            val aeState = result.get(CaptureResult.CONTROL_AE_STATE) ?: -1
+
+            mainHandler.post {
+                val activeLensText = if (activePhysicalId != null) {
+                    val phys = logicalInfo?.physicalCameras?.firstOrNull { it.id == activePhysicalId }
+                    "Active Preview Lens: Physical #$activePhysicalId (${phys?.lensDescription ?: "Sub-Camera"})"
+                } else {
+                    "Active Preview Lens: Default (Camera $currentLogicalId)"
+                }
+                txtActivePhysicalLens.text = activeLensText
+
+                val aeStr = when (aeState) {
+                    CaptureResult.CONTROL_AE_STATE_CONVERGED -> "AE Converged"
+                    CaptureResult.CONTROL_AE_STATE_SEARCHING -> "AE Searching"
+                    CaptureResult.CONTROL_AE_STATE_LOCKED -> "AE Locked"
+                    CaptureResult.CONTROL_AE_STATE_FLASH_REQUIRED -> "Flash Req"
+                    else -> "AE --"
+                }
+                txtPreviewMeta.text = "Preview: ${previewSize.width}x${previewSize.height} · Zoom ${ZoomMapping.label(zoom)} · $aeStr"
+            }
+        }
+    }
+
+    // ---------- Zoom Management ----------
+
+    private fun syncZoomUi() {
+        txtZoomMin.text = ZoomMapping.label(zoomRange.lower)
+        txtZoomMax.text = ZoomMapping.label(zoomRange.upper)
+        txtZoomLabel.text = ZoomMapping.label(currentZoom)
+        seekZoom.progress = ZoomMapping.toProgress(currentZoom, seekZoom.max, zoomRange.lower, zoomRange.upper)
+    }
+
+    private fun applyZoom(zoom: Float) {
+        currentZoom = zoom.coerceIn(zoomRange.lower, zoomRange.upper)
+        txtZoomLabel.text = ZoomMapping.label(currentZoom)
+        seekZoom.progress = ZoomMapping.toProgress(currentZoom, seekZoom.max, zoomRange.lower, zoomRange.upper)
+
+        val builder = previewRequestBuilder ?: return
+        val session = captureSession ?: return
+        val handler = backgroundHandler ?: return
+        try {
+            builder.set(CaptureRequest.CONTROL_ZOOM_RATIO, currentZoom)
+            session.setRepeatingRequest(builder.build(), previewCaptureCallback, handler)
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to apply zoom", e)
+        }
+    }
+
+    // ---------- Still Capture Implementation ----------
+
+    private fun performStillCapture() {
+        val camera = cameraDevice ?: return
+        val session = captureSession ?: return
+        val handler = backgroundHandler ?: return
+
+        btnTakePicture.isEnabled = false
+        val startTimeMs = SystemClock.elapsedRealtime()
+        log("-----------------------------------------")
+        log("Triggering still capture for $selectedTarget...")
+
+        val builder = try {
+            camera.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE)
+        } catch (e: Exception) {
+            log("Failed to create capture request: ${e.message}")
+            btnTakePicture.isEnabled = true
+            return
+        }
+
+        // Apply zoom and JPEG orientation
+        builder.set(CaptureRequest.CONTROL_ZOOM_RATIO, currentZoom)
+        val jpegOrientation = calculateJpegOrientation()
+        builder.set(CaptureRequest.JPEG_ORIENTATION, jpegOrientation)
+
+        // Set target surfaces
+        when (selectedTarget) {
+            is PhysicalCaptureTarget.Logical -> {
+                val reader = activeImageReaders["logical"]
+                if (reader == null) {
+                    log("Error: Logical ImageReader not configured!")
+                    btnTakePicture.isEnabled = true
+                    return
+                }
+                builder.addTarget(reader.surface)
+            }
+            is PhysicalCaptureTarget.SinglePhysical -> {
+                val targetPhysId = (selectedTarget as PhysicalCaptureTarget.SinglePhysical).physicalCameraId
+                val reader = activeImageReaders[targetPhysId]
+                    ?: run {
+                        val errorMsg = "Physical ImageReader for ID $targetPhysId not configured!"
+                        log("Error: $errorMsg")
+                        btnTakePicture.isEnabled = true
+                        return
+                    }
+                builder.addTarget(reader.surface)
+                log("Target Surface explicitly added for Physical ID: $targetPhysId")
+
+                // Explicitly inject physical settings into native physicalCameraSettings map
+                try {
+                    builder.setPhysicalCameraKey(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON, targetPhysId)
+                    builder.setPhysicalCameraKey(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE, targetPhysId)
+                    log("Injected physicalCameraSettings for Physical ID: $targetPhysId")
+                } catch (e: Exception) {
+                    log("setPhysicalCameraKey note: ${e.message}")
+                }
+            }
+            is PhysicalCaptureTarget.ConcurrentAll -> {
+                activeImageReaders.values.forEach { reader ->
+                    builder.addTarget(reader.surface)
+                }
+                log("Added ${activeImageReaders.size} physical surfaces to concurrent capture request")
+            }
+        }
+
+        // Setup image listeners for each reader
+        val receivedImages = mutableListOf<CapturedImageItem>()
+        val expectedImagesCount = activeImageReaders.size
+
+        activeImageReaders.forEach { (targetKey, reader) ->
+            reader.setOnImageAvailableListener({ r ->
+                val image = r.acquireLatestImage() ?: return@setOnImageAvailableListener
+                val bytes = ImageUtils.imageToByteArray(image)
+                val width = image.width
+                val height = image.height
+                image.close()
+
+                // Validate JPEG EXIF if targeted to a single physical camera
+                if (selectedTarget is PhysicalCaptureTarget.SinglePhysical) {
+                    val targetPhysId = (selectedTarget as PhysicalCaptureTarget.SinglePhysical).physicalCameraId
+                    val expectedFocals = logicalInfo?.physicalCameras?.firstOrNull { it.id == targetPhysId }?.focalLengths ?: emptyList()
+                    try {
+                        val exif = ExifInterface(ByteArrayInputStream(bytes))
+                        val exifFocal = exif.getAttributeDouble(ExifInterface.TAG_FOCAL_LENGTH, -1.0)
+                        if (exifFocal > 0 && expectedFocals.isNotEmpty()) {
+                            val matched = expectedFocals.any { Math.abs(it.toDouble() - exifFocal) < 0.4 }
+                            if (!matched) {
+                                val errorMsg = "ASSERTION FAILED: Image EXIF focal length is ${exifFocal}mm, but requested Physical Camera '$targetPhysId' expected $expectedFocals! HAL silently fell back to another sensor (e.g. Master)."
+                                log("FATAL: $errorMsg")
+                                mainHandler.post {
+                                    btnTakePicture.isEnabled = true
+                                    txtCaptureSummary.text = errorMsg
+                                    txtCaptureSummary.setTextColor(0xFFFF5252.toInt())
+                                    Toast.makeText(this@PhysicalMultiCameraActivity, errorMsg, Toast.LENGTH_LONG).show()
+                                    // Exception removed to prevent app crash
+                                }
+                                return@setOnImageAvailableListener
+                            } else {
+                                log("�?EXIF Validation Passed: Focal length ${exifFocal}mm matches Physical Camera '$targetPhysId'")
+                            }
+                        }
+                    } catch (e: Exception) {
+                        Log.w(TAG, "EXIF check error: ${e.message}")
+                    }
+                }
+
+                synchronized(receivedImages) {
+                    receivedImages.add(CapturedImageItem(targetKey, width, height, bytes))
+                    log("Image buffer received from $targetKey: ${width}x$height (${bytes.size / 1024} KB)")
+
+                    // Save image to gallery
+                    mediaRepo.saveImage(bytes) { }
+
+                    if (receivedImages.size == expectedImagesCount) {
+                        mainHandler.post {
+                            displayCapturedImages(receivedImages)
+                        }
+                    }
+                }
+            }, handler)
+        }
+
+        try {
+            session.capture(builder.build(), object : CameraCaptureSession.CaptureCallback() {
+                override fun onCaptureStarted(session: CameraCaptureSession, request: CaptureRequest, timestamp: Long, frameNumber: Long) {
+                    log("Capture STARTED: Frame #$frameNumber (ts=$timestamp)")
+                }
+
+                override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
+                    val latencyMs = SystemClock.elapsedRealtime() - startTimeMs
+                    val previewActiveId = result.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID)
+                    log("Capture COMPLETED in ${latencyMs}ms!")
+                    log(" -> Target Stream: $selectedTarget")
+                    log(" -> Preview Logical Stream Active Sensor: ID ${previewActiveId ?: "$currentLogicalId (Primary)"}")
+
+                    // Extract physical metadata from physicalCameraTotalResults
+                    val physicalMetaMap = mutableMapOf<String, PhysicalLensMetadata>()
+                    val physResults = result.physicalCameraTotalResults
+                    log(" -> Physical Results returned in TotalCaptureResult: ${physResults.keys}")
+
+                    for ((physId, physRes) in physResults) {
+                        val expTime = physRes.get(CaptureResult.SENSOR_EXPOSURE_TIME)
+                        val iso = physRes.get(CaptureResult.SENSOR_SENSITIVITY)
+                        val focal = physRes.get(CaptureResult.LENS_FOCAL_LENGTH)
+                        val aperture = physRes.get(CaptureResult.LENS_APERTURE)
+                        val lensMeta = PhysicalLensMetadata(physId, expTime, iso, focal, aperture)
+                        physicalMetaMap[physId] = lensMeta
+                        log("    * Physical Camera #$physId Metadata: ${lensMeta.formattedSummary}")
+                    }
+
+                    // STRICT VALIDATION: If a specific physical camera was targeted, assert that HAL actually outputted for that physical ID
+                    if (selectedTarget is PhysicalCaptureTarget.SinglePhysical) {
+                        val targetPhysId = (selectedTarget as PhysicalCaptureTarget.SinglePhysical).physicalCameraId
+                        val targetPhysResult = physResults[targetPhysId]
+                        if (targetPhysResult == null) {
+                            val errorMsg = "ASSERTION FAILED: Requested Physical Camera '$targetPhysId', but TotalCaptureResult contains NO physical result for '$targetPhysId'! Keys returned: ${physResults.keys}. HAL did not execute capture on target physical sensor."
+                            log("FATAL: $errorMsg")
+                            mainHandler.post {
+                                btnTakePicture.isEnabled = true
+                                txtCaptureSummary.text = errorMsg
+                                txtCaptureSummary.setTextColor(0xFFFF5252.toInt())
+                                Toast.makeText(this@PhysicalMultiCameraActivity, errorMsg, Toast.LENGTH_LONG).show()
+                                // Exception removed to prevent app crash
+                            }
+                            return
+                        }
+
+                        val expectedFocals = logicalInfo?.physicalCameras?.firstOrNull { it.id == targetPhysId }?.focalLengths ?: emptyList()
+                        val actualFocal = targetPhysResult.get(CaptureResult.LENS_FOCAL_LENGTH)
+                        if (expectedFocals.isNotEmpty() && actualFocal != null) {
+                            val matched = expectedFocals.any { Math.abs(it - actualFocal) < 0.4f }
+                            if (!matched) {
+                                val errorMsg = "ASSERTION FAILED: Target Physical Camera '$targetPhysId' expected focal length $expectedFocals, but HAL returned ${actualFocal}mm! Image was NOT taken by Physical Camera '$targetPhysId'."
+                                log("FATAL: $errorMsg")
+                                mainHandler.post {
+                                    btnTakePicture.isEnabled = true
+                                    txtCaptureSummary.text = errorMsg
+                                    txtCaptureSummary.setTextColor(0xFFFF5252.toInt())
+                                    Toast.makeText(this@PhysicalMultiCameraActivity, errorMsg, Toast.LENGTH_LONG).show()
+                                    // Exception removed to prevent app crash
+                                }
+                                return
+                            }
+                        }
+                    }
+
+                    mainHandler.post {
+                        btnTakePicture.isEnabled = true
+                        updateReportUI(
+                            PhysicalCaptureReport(
+                                target = selectedTarget,
+                                activePhysicalId = previewActiveId,
+                                latencyMs = latencyMs,
+                                timestampNs = result.get(CaptureResult.SENSOR_TIMESTAMP) ?: 0L,
+                                physicalMetadata = physicalMetaMap,
+                                images = receivedImages,
+                                isSuccess = true
+                            )
+                        )
+                    }
+                }
+
+                override fun onCaptureFailed(session: CameraCaptureSession, request: CaptureRequest, failure: CaptureFailure) {
+                    val latencyMs = SystemClock.elapsedRealtime() - startTimeMs
+                    val errorMsg = "Capture FAILED on camera $currentLogicalId with target $selectedTarget! Reason=${failure.reason}, FrameNumber=${failure.frameNumber} in ${latencyMs}ms"
+                    log(errorMsg)
+                    mainHandler.post {
+                        btnTakePicture.isEnabled = true
+                        txtCaptureSummary.text = errorMsg
+                        txtCaptureSummary.setTextColor(0xFFFF5252.toInt())
+                        Toast.makeText(this@PhysicalMultiCameraActivity, errorMsg, Toast.LENGTH_LONG).show()
+                        // Exception removed to prevent app crash
+                    }
+                }
+            }, handler)
+        } catch (e: Exception) {
+            val errorMsg = "Exception issuing capture request on camera $currentLogicalId with target $selectedTarget: ${e.message}"
+            log(errorMsg)
+            btnTakePicture.isEnabled = true
+            // Exception removed to prevent app crash
+        }
+    }
+
+    private fun calculateJpegOrientation(): Int {
+        val chars = cameraManager.getCameraCharacteristics(currentLogicalId)
+        val sensorOrientation = chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 0
+        val front = chars.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_FRONT
+        return JpegOrientation.fromDeviceOrientation(sensorOrientation, JpegOrientation.ORIENTATION_UNKNOWN, front)
+    }
+
+    private fun updateReportUI(report: PhysicalCaptureReport) {
+        val targetDesc = when (val t = report.target) {
+            is PhysicalCaptureTarget.Logical -> "Logical Stream (HAL Auto-Fusion)"
+            is PhysicalCaptureTarget.SinglePhysical -> "Physical Stream #$${t.physicalCameraId}"
+            is PhysicalCaptureTarget.ConcurrentAll -> "Concurrent All Physical Streams"
+        }
+        val previewActiveDesc = "Preview Logical Stream Active Sensor: ID ${report.activePhysicalId ?: "$currentLogicalId (Primary)"}"
+        val physicalResultReceived = when (val t = report.target) {
+            is PhysicalCaptureTarget.SinglePhysical -> {
+                if (report.physicalMetadata.containsKey(t.physicalCameraId)) {
+                    "�?HAL Returned Physical #${t.physicalCameraId} Result"
+                } else {
+                    "�?Physical #${t.physicalCameraId} Result Not Found"
+                }
+            }
+            is PhysicalCaptureTarget.ConcurrentAll -> "�?Physical Results: ${report.physicalMetadata.keys.joinToString()}"
+            else -> "Logical Metadata"
+        }
+
+        txtCaptureSummary.text = "�?Target Stream: $targetDesc\n" +
+                "�?$previewActiveDesc\n" +
+                "�?Result: $physicalResultReceived · Latency: ${report.latencyMs}ms"
+        txtCaptureSummary.setTextColor(0xFF00E676.toInt())
+
+        if (report.physicalMetadata.isNotEmpty()) {
+            val details = StringBuilder("Physical Metadata Details:\n")
+            report.physicalMetadata.values.forEach { meta ->
+                details.append("�?").append(meta.formattedSummary).append("\n")
+            }
+            txtPhysicalMetadataDetails.text = details.toString().trimEnd()
+        } else {
+            txtPhysicalMetadataDetails.text = "Physical metadata: None returned in TotalCaptureResult (HAL did not populate physical results)."
+        }
+    }
+
+    private fun displayCapturedImages(images: List<CapturedImageItem>) {
+        containerThumbnails.removeAllViews()
+        for (item in images) {
+            val card = layoutInflater.inflate(R.layout.item_stream_row, containerThumbnails, false) // or construct view
+            val view = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(8, 4, 8, 4)
+            }
+
+            val iv = ImageView(this).apply {
+                layoutParams = LinearLayout.LayoutParams(220, 220)
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                setBackgroundColor(0xFF222222.toInt())
+            }
+
+            val tv = TextView(this).apply {
+                text = "${item.cameraId}: ${item.width}x${item.height}"
+                textSize = 10f
+                setTextColor(0xFFFFFFFF.toInt())
+            }
+
+            // Decode thumbnail
+            try {
+                val opts = BitmapFactory.Options().apply { inSampleSize = 4 }
+                val bmp = BitmapFactory.decodeByteArray(item.bytes, 0, item.bytes.size, opts)
+                iv.setImageBitmap(bmp)
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to decode thumbnail", e)
+            }
+
+            view.addView(iv)
+            view.addView(tv)
+            containerThumbnails.addView(view)
+        }
+    }
+
+    private fun log(message: String) {
+        Log.d(TAG, message)
+        mainHandler.post {
+            val timestamp = timeFormat.format(Date())
+            val currentText = txtLogConsole.text.toString()
+            val newEntry = "[$timestamp] $message\n"
+            val combined = if (currentText.length > 5000) currentText.takeLast(4000) + newEntry else currentText + newEntry
+            txtLogConsole.text = combined
+        }
+    }
+
+    private fun closeCamera() {
+        captureSession?.close()
+        captureSession = null
+        cameraDevice?.close()
+        cameraDevice = null
+        activeImageReaders.values.forEach { it.close() }
+        activeImageReaders.clear()
+        previewSurface?.release()
+        previewSurface = null
+    }
+}

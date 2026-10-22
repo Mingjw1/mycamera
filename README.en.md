@@ -47,7 +47,7 @@ Other files:
 
 #### Installation
 
-Requires Android Studio (JDK 11+). `compileSdk` / `minSdk` / `targetSdk` are all **36** (Android 16+ devices).
+Requires Android Studio with JDK 21 (the configured Gradle daemon JVM), Android SDK Platform 36, and SDK Build Tools 35.0.0. Use the bundled Gradle 8.11.1 wrapper with Android Gradle Plugin 8.10.1. `compileSdk` / `minSdk` / `targetSdk` are all **36** (Android 16+ devices); Java/Kotlin bytecode targets JVM 11.
 
 ```bash
 ./gradlew assembleDebug

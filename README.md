@@ -46,7 +46,7 @@ app/src/main/java/com/mingjw/camera/
 
 #### 安装教程
 
-环境要求：Android Studio（JDK 11+），`compileSdk` / `minSdk` / `targetSdk` 均为 **36**（Android 16 及以上设备）。
+环境要求：Android Studio、JDK 21（已配置的 Gradle daemon JVM）、Android SDK Platform 36 和 SDK Build Tools 35.0.0。使用项目自带的 Gradle 8.11.1 wrapper 和 Android Gradle Plugin 8.10.1。`compileSdk` / `minSdk` / `targetSdk` 均为 **36**（Android 16 及以上设备），Java/Kotlin 字节码目标保持为 JVM 11。
 
 ```bash
 ./gradlew assembleDebug

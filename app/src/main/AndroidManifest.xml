@@ -41,6 +41,13 @@
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
             android:label="Camera View" />
 
+        <activity
+            android:name=".PhysicalMultiCameraActivity"
+            android:exported="true"
+            android:screenOrientation="portrait"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
+            android:label="Physical Multi-Camera Inspector" />
+
     </application>
 
 </manifest>

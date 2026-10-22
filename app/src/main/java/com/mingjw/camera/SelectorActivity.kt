@@ -127,6 +127,13 @@ class SelectorActivity : AppCompatActivity() {
         findViewById<ImageButton>(R.id.btn_legacy).setOnClickListener {
             startActivity(Intent(this, LegacySelectorActivity::class.java))
         }
+        findViewById<Button>(R.id.btn_physical_test).setOnClickListener {
+            val selectedCameraId = cameraIds.getOrNull(spinnerCameraId.selectedItemPosition) ?: "0"
+            val intent = Intent(this, PhysicalMultiCameraActivity::class.java).apply {
+                putExtra(PhysicalMultiCameraActivity.EXTRA_CAMERA_ID, selectedCameraId)
+            }
+            startActivity(intent)
+        }
         btnOpen.setOnClickListener { openCamera() }
         btnOpen.setOnLongClickListener {
             currentCombo?.let {
