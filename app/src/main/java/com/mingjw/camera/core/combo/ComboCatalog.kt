@@ -24,7 +24,9 @@ data class Catalog(
     val streamUseCases: List<Long>,
     val deviceSetupSupported: Boolean,
     /** MediaRecorder output sizes the device's H.264 encoder accepts, largest first (VIDEO-mode recording stream). */
-    val recorderSizes: List<Dim> = emptyList()
+    val recorderSizes: List<Dim> = emptyList(),
+    /** Entries of [fpsRanges] that only a vendor tag advertises (see VendorFps). */
+    val vendorFpsRanges: Set<FpsRange> = emptySet()
 )
 
 object ComboCatalog {
@@ -41,8 +43,11 @@ object ComboCatalog {
         Log.d(TAG, "camera $cameraId: ${raw.size} mandatory combos → ${shapes.size} shapes: ${shapes.map { it.signature }}")
 
         // ITS lists 30/60-capped ranges first (_FPS_30_60); keep that order, then everything else by upper bound.
-        val fpsRanges = (chars.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES) ?: emptyArray())
-            .map { it.toFpsRange() }
+        // Ranges only the vendor tag lists (Moto [60, 60]) are offered too and marked as such.
+        val standardFps = VendorFps.standardRanges(chars)
+        val vendorFps = VendorFps.extraRanges(standardFps, VendorFps.vendorRanges(chars))
+        if (vendorFps.isNotEmpty()) Log.d(TAG, "camera $cameraId: vendor-only fps ranges $vendorFps")
+        val fpsRanges = (standardFps + vendorFps)
             .sortedWith(compareBy({ if (it.upper == 30 || it.upper == 60) 0 else 1 }, { it.upper }, { it.lower }))
 
         val profiles = mutableListOf(DynamicRangeProfiles.STANDARD)
@@ -68,7 +73,7 @@ object ComboCatalog {
             Log.w(TAG, "isCameraDeviceSetupSupported failed", e); false
         }
 
-        return Catalog(shapes, fpsRanges, profiles, stab, useCases, setupSupported, recorderSizes)
+        return Catalog(shapes, fpsRanges, profiles, stab, useCases, setupSupported, recorderSizes, vendorFps.toSet())
     }
 
     private fun flatten(combos: Array<MandatoryStreamCombination>?, source: CatalogSource): List<RawCombo> =

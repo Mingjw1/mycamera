@@ -221,7 +221,7 @@ class SelectorActivity : AppCompatActivity() {
             buildRows(cat.shapes[pos])
         }
 
-        spinnerFps.adapter = adapterOf(cat.fpsRanges.map { it.toString() })
+        spinnerFps.adapter = adapterOf(cat.fpsRanges.map { if (it in cat.vendorFpsRanges) "$it (vendor)" else it.toString() })
         spinnerFps.onItemSelectedListener = onSelected { onAnyChange() }
 
         // Recording size for VIDEO mode when the combo has no recorder stream. Candidates are
