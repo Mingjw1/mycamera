@@ -61,6 +61,34 @@ class PreviewTransformTest {
     }
 
     @Test
+    fun coverSizeMatchingAspectIsTheView() {
+        assertEquals(Dim(1080, 1920), PreviewTransform.coverSize(1080, 1920, 1920, 1080, 0))
+    }
+
+    @Test
+    fun coverSize16x9BufferInto4x3ViewGrowsTall() {
+        // Upright content 1080x1920 into 1080x1440: keep width, overflow height.
+        assertEquals(Dim(1080, 1920), PreviewTransform.coverSize(1080, 1440, 1920, 1080, 0))
+    }
+
+    @Test
+    fun coverSize4x3BufferInto16x9ViewGrowsWide() {
+        // Upright content 1080x1440 (3:4) into 1080x1920: height 1920 → width 1440.
+        assertEquals(Dim(1440, 1920), PreviewTransform.coverSize(1080, 1920, 1440, 1080, 0))
+    }
+
+    @Test
+    fun coverSizeLandscapeKeepsBufferOrientation() {
+        // Landscape view 1920x1080, 4:3 buffer upright as 1440x1080 → width 1920 → height 1440.
+        assertEquals(Dim(1920, 1440), PreviewTransform.coverSize(1920, 1080, 1440, 1080, 90))
+    }
+
+    @Test
+    fun coverSizeZeroViewIsPassedThrough() {
+        assertEquals(Dim(0, 1920), PreviewTransform.coverSize(0, 1920, 1920, 1080, 0))
+    }
+
+    @Test
     fun zeroSizesYieldIdentity() {
         val t = PreviewTransform.centerCrop(0, 1920, 1920, 1080, 0)
         assertEquals(1f, t.scaleX, eps)

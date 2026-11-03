@@ -1,5 +1,6 @@
 package com.mingjw.camera.core.combo
 
+import kotlin.math.ceil
 import kotlin.math.max
 
 /**
@@ -36,6 +37,26 @@ object PreviewTransform {
             scaleX = cover * contentW / viewWidth,
             scaleY = cover * contentH / viewHeight,
             rotation = rotation
+        )
+    }
+
+    /**
+     * Center-crop for a SurfaceView, which takes no matrix: the compositor already turns the buffer
+     * upright for the display and scales it to the view bounds. Returns the view size that COVERS
+     * [viewWidth]×[viewHeight] at the content's aspect ratio; centre the view and let the parent clip.
+     */
+    fun coverSize(viewWidth: Int, viewHeight: Int, bufferWidth: Int, bufferHeight: Int, displayRotation: Int): Dim {
+        if (viewWidth <= 0 || viewHeight <= 0 || bufferWidth <= 0 || bufferHeight <= 0) {
+            return Dim(viewWidth, viewHeight)
+        }
+        // Upright content size on screen: portrait displays see the landscape buffer turned on its side.
+        val landscape = displayRotation == 90 || displayRotation == 270
+        val contentW = if (landscape) bufferWidth.toFloat() else bufferHeight.toFloat()
+        val contentH = if (landscape) bufferHeight.toFloat() else bufferWidth.toFloat()
+        val cover = max(viewWidth / contentW, viewHeight / contentH)
+        return Dim(
+            max(viewWidth, ceil(contentW * cover - 0.001f).toInt()),
+            max(viewHeight, ceil(contentH * cover - 0.001f).toInt())
         )
     }
 }

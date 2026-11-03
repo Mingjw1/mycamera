@@ -72,6 +72,15 @@
             android:layout_width="match_parent"
             android:layout_height="match_parent" />
 
+        <!-- Used instead of the TextureView when the combo's preview stream is @view. It takes no transform:
+             MainActivity sizes it to cover the container (centred) and the container clips the excess. -->
+        <SurfaceView
+            android:id="@+id/surface_view"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:layout_gravity="center"
+            android:visibility="gone" />
+
         <!-- HUD: tap txt_resolution_info in the top bar to collapse/expand -->
         <LinearLayout
             android:id="@+id/hud_panel"

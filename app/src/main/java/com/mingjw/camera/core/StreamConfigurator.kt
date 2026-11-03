@@ -1,7 +1,6 @@
 package com.mingjw.camera.core
 
 import android.graphics.ImageFormat
-import android.graphics.SurfaceTexture
 import android.hardware.camera2.CameraCharacteristics
 import android.os.Handler
 import android.util.Log
@@ -73,11 +72,12 @@ class StreamConfigurator(
 
     /**
      * Feature-combination path: build one real Surface per StreamSpec and hand them to the engine.
-     * [previewTexture] is the on-screen TextureView's SurfaceTexture.
+     * [onScreenSurface] returns the on-screen consumer's Surface (TextureView or SurfaceView) sized
+     * for the first PREVIEW stream; further PREVIEW streams go off-screen.
      */
     fun configureFromCombo(
         combo: FeatureCombo,
-        previewTexture: SurfaceTexture,
+        onScreenSurface: (Size) -> Surface,
         recorder: VideoRecorderController
     ): ComboSurfaces {
         val sm = cameraEngine.streamManager
@@ -88,20 +88,16 @@ class StreamConfigurator(
         try {
             val surfaces = combo.streams.mapIndexed { i, spec ->
                 val size = spec.size.toSize()
-                // Query-only consumers: the HAL was asked about SurfaceHolder / MediaCodec, but the only
-                // producers we own are the TextureView and the MediaRecorder. Say so on the HUD.
-                when (spec.consumer) {
-                    ConsumerType.SURFACE_VIEW -> notes += "consumer view not implemented, using texture"
-                    ConsumerType.MEDIA_CODEC -> notes += "consumer codec not implemented, using recorder"
-                    else -> {}
-                }
+                // Query-only consumer: the HAL was asked about MediaCodec, but the only encoder we own
+                // is the MediaRecorder. Say so on the HUD.
+                if (spec.consumer == ConsumerType.MEDIA_CODEC) notes += "consumer codec not implemented, using recorder"
                 val surface: Surface = when (spec.role) {
                     StreamRole.PREVIEW -> {
                         if (!onScreenUsed) {
                             onScreenUsed = true
-                            previewTexture.setDefaultBufferSize(size.width, size.height)
-                            Surface(previewTexture)
+                            onScreenSurface(size)
                         } else {
+                            if (spec.consumer == ConsumerType.SURFACE_VIEW) notes += "view #$i: off-screen, using texture"
                             sm.createOffscreenSurface(size)
                         }
                     }

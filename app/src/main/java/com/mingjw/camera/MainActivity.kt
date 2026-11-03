@@ -16,7 +16,10 @@ import android.util.Log
 import android.util.Size
 import android.view.ScaleGestureDetector
 import android.view.Surface
+import android.view.SurfaceHolder
+import android.view.SurfaceView
 import android.view.TextureView
+import android.view.View
 import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.SeekBar
@@ -28,6 +31,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import com.mingjw.camera.core.*
+import com.mingjw.camera.core.combo.ConsumerType
 import com.mingjw.camera.core.combo.FeatureCombo
 import com.mingjw.camera.core.combo.PreviewTransform
 import com.mingjw.camera.core.combo.StreamRole
@@ -42,6 +46,8 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
 
     // UI Components
     private lateinit var textureView: TextureView
+    private lateinit var surfaceView: SurfaceView
+    private lateinit var previewContainer: View
     private lateinit var btnShutter: ImageButton
     private lateinit var imgThumbnail: ImageView
     private lateinit var modePhoto: TextView
@@ -72,6 +78,9 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
     private var pendingCameraId: String? = null
     /** Buffer size of the on-screen preview stream; drives the center-crop transform. */
     private var currentPreviewSize: Size? = null
+    /** SurfaceView mode: stream size the holder is being resized to, and the session setup waiting for it. */
+    private var pendingSurfaceViewSize: Size? = null
+    private var pendingSurfaceViewAction: ((Surface) -> Unit)? = null
 
     private var backgroundThread: HandlerThread? = null
     private var backgroundHandler: Handler? = null
@@ -88,6 +97,7 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
         initViews()
         initEngine()
         setupListeners()
+        showPreviewView()
         algoAdapter.init()
 
         if (!allPermissionsGranted()) {
@@ -102,6 +112,8 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
 
     private fun initViews() {
         textureView = findViewById(R.id.texture)
+        surfaceView = findViewById(R.id.surface_view)
+        previewContainer = findViewById(R.id.container)
         btnShutter = findViewById(R.id.btn_shutter)
         imgThumbnail = findViewById(R.id.img_thumbnail)
         modePhoto = findViewById(R.id.mode_photo)
@@ -119,6 +131,78 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
         txtHudStatus = findViewById(R.id.txt_hud_status)
         // Placeholder gallery icon is white; the tint is dropped once a real thumbnail is shown.
         imgThumbnail.imageTintList = android.content.res.ColorStateList.valueOf(android.graphics.Color.WHITE)
+
+        textureView.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+            // Fires on first draw: at startup, and when leaving SurfaceView mode made the view visible again.
+            override fun onSurfaceTextureAvailable(s: SurfaceTexture, w: Int, h: Int) {
+                if (!wantsSurfaceView()) openCamera()
+            }
+            override fun onSurfaceTextureSizeChanged(s: SurfaceTexture, w: Int, h: Int) { applyPreviewTransform() }
+            override fun onSurfaceTextureDestroyed(s: SurfaceTexture) = true
+            override fun onSurfaceTextureUpdated(s: SurfaceTexture) {}
+        }
+        surfaceView.holder.addCallback(object : SurfaceHolder.Callback {
+            override fun surfaceCreated(holder: SurfaceHolder) {}
+            override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+                val size = pendingSurfaceViewSize ?: return
+                if (width == size.width && height == size.height) runPendingSurfaceViewAction(holder.surface)
+            }
+            override fun surfaceDestroyed(holder: SurfaceHolder) {}
+        })
+        // The SurfaceView's cover size depends on the container, not on its own (oversized) bounds.
+        previewContainer.addOnLayoutChangeListener { _, l, t, r, b, ol, ot, or, ob ->
+            if (r - l != or - ol || b - t != ob - ot) applyPreviewTransform()
+        }
+    }
+
+    /** The on-screen consumer follows the combo's first PREVIEW stream: @view → SurfaceView, anything else → TextureView. */
+    private fun wantsSurfaceView(): Boolean =
+        effectiveCombo()?.streams?.firstOrNull { it.role == StreamRole.PREVIEW }?.consumer == ConsumerType.SURFACE_VIEW
+
+    /** UI thread. Shows the view the next session draws into. */
+    private fun showPreviewView() {
+        val sv = wantsSurfaceView()
+        surfaceView.visibility = if (sv) View.VISIBLE else View.GONE
+        textureView.visibility = if (sv) View.GONE else View.VISIBLE
+    }
+
+    /** SurfaceView mode waits for its buffer after the camera opens (awaitSurfaceViewSize); only the TextureView gates opening. */
+    private fun previewTargetReady() = wantsSurfaceView() || textureView.isAvailable
+
+    private fun openCamera(cameraId: String = currentCameraId) {
+        cameraEngine.openCamera(cameraId, launchManager.previewSize, launchManager.captureSize, launchManager.eisMode, launchManager.hdrProfile)
+    }
+
+    /**
+     * Camera2 only accepts a SurfaceView surface whose buffer is exactly the stream size, and
+     * setFixedSize takes effect asynchronously: run [action] on the camera thread once the holder
+     * reports that size. A newer request replaces an older one.
+     */
+    private fun awaitSurfaceViewSize(size: Size, action: (Surface) -> Unit) {
+        runOnUiThread {
+            pendingSurfaceViewSize = size
+            pendingSurfaceViewAction = action
+            val holder = surfaceView.holder
+            val frame = holder.surfaceFrame
+            if (holder.surface.isValid && frame.width() == size.width && frame.height() == size.height) {
+                runPendingSurfaceViewAction(holder.surface)
+            } else {
+                holder.setFixedSize(size.width, size.height)
+            }
+        }
+    }
+
+    /** UI thread. */
+    private fun runPendingSurfaceViewAction(surface: Surface) {
+        val action = pendingSurfaceViewAction ?: return
+        cancelSurfaceViewWait()
+        backgroundHandler?.post { action(surface) }
+    }
+
+    /** UI thread. Drops a session setup that belonged to a camera being closed. */
+    private fun cancelSurfaceViewWait() {
+        pendingSurfaceViewSize = null
+        pendingSurfaceViewAction = null
     }
 
     /** UI thread. Replaces the placeholder icon with a real (untinted) thumbnail. */
@@ -323,18 +407,34 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
         }
     }
 
-    /** Center-crop the preview buffer into the fixed TextureView: never stretch, never letterbox. */
+    /**
+     * Center-crop the preview buffer into the container: never stretch, never letterbox. The
+     * TextureView stays fixed and gets a matrix; the SurfaceView is resized to cover the container.
+     */
     private fun applyPreviewTransform() {
         val size = currentPreviewSize ?: return
-        val vw = textureView.width
-        val vh = textureView.height
-        if (vw == 0 || vh == 0) return
         val rotation = when (display?.rotation ?: Surface.ROTATION_0) {
             Surface.ROTATION_90 -> 90
             Surface.ROTATION_180 -> 180
             Surface.ROTATION_270 -> 270
             else -> 0
         }
+        if (surfaceView.visibility == View.VISIBLE) {
+            val cw = previewContainer.width
+            val ch = previewContainer.height
+            if (cw == 0 || ch == 0) return
+            val cover = PreviewTransform.coverSize(cw, ch, size.width, size.height, rotation)
+            val lp = surfaceView.layoutParams
+            if (lp.width != cover.width || lp.height != cover.height) {
+                lp.width = cover.width
+                lp.height = cover.height
+                surfaceView.layoutParams = lp
+            }
+            return
+        }
+        val vw = textureView.width
+        val vh = textureView.height
+        if (vw == 0 || vh == 0) return
         val t = PreviewTransform.centerCrop(vw, vh, size.width, size.height, rotation)
         val cx = vw / 2f
         val cy = vh / 2f
@@ -430,7 +530,9 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
             override fun onStartTrackingTouch(p0: SeekBar?) {}
             override fun onStopTrackingTouch(p0: SeekBar?) {}
         })
-        textureView.setOnTouchListener { _, event -> scaleGestureDetector.onTouchEvent(event); true }
+        val pinch = View.OnTouchListener { _, event -> scaleGestureDetector.onTouchEvent(event); true }
+        textureView.setOnTouchListener(pinch)
+        surfaceView.setOnTouchListener(pinch)
     }
 
     private val scaleGestureDetector by lazy {
@@ -461,14 +563,15 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
     }
 
     private fun closeAndReopen() {
+        cancelSurfaceViewWait()
+        showPreviewView()
         if (launchManager.syncSwitch) {
             pendingCameraId = currentCameraId
             cameraEngine.closeCamera()
         } else {
             cameraEngine.closeCamera()
-            if (textureView.isAvailable) {
-                cameraEngine.openCamera(currentCameraId, launchManager.previewSize, launchManager.captureSize, launchManager.eisMode, launchManager.hdrProfile)
-            }
+            // A TextureView that just became visible is not available yet; its listener opens the camera.
+            if (previewTargetReady()) openCamera()
         }
     }
 
@@ -484,23 +587,13 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
     override fun onResume() {
         super.onResume()
         orientationTracker.start()
-        if (textureView.isAvailable) {
-            cameraEngine.openCamera(currentCameraId, launchManager.previewSize, launchManager.captureSize, launchManager.eisMode, launchManager.hdrProfile)
-        } else {
-            textureView.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
-                override fun onSurfaceTextureAvailable(s: SurfaceTexture, w: Int, h: Int) {
-                    cameraEngine.openCamera(currentCameraId, launchManager.previewSize, launchManager.captureSize, launchManager.eisMode, launchManager.hdrProfile)
-                }
-                override fun onSurfaceTextureSizeChanged(s: SurfaceTexture, w: Int, h: Int) { applyPreviewTransform() }
-                override fun onSurfaceTextureDestroyed(s: SurfaceTexture) = true
-                override fun onSurfaceTextureUpdated(s: SurfaceTexture) {}
-            }
-        }
+        if (previewTargetReady()) openCamera() // else the TextureView listener opens it once available
     }
 
     override fun onPause() {
         orientationTracker.stop()
         if (recorderController.isRecording) recorderController.toggleRecording()
+        cancelSurfaceViewWait()
         cameraEngine.closeCamera()
         super.onPause()
     }
@@ -517,24 +610,27 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
 
         // 0.5 Feature-combination path (combo_spec intent extra / new selector)
         effectiveCombo()?.let { combo ->
-            val texture = textureView.surfaceTexture ?: return
+            val useSurfaceView = wantsSurfaceView()
+            val texture = if (useSurfaceView) null else textureView.surfaceTexture ?: return
             val previewSpec = combo.streams.firstOrNull { it.role == StreamRole.PREVIEW } ?: combo.streams.first()
+            val previewSize = previewSpec.size.toSize()
             val autoVideo = combo !== launchManager.featureCombo
-            currentPreviewSize = previewSpec.size.toSize()
+            currentPreviewSize = previewSize
             applyWindowHdrMode(combo.previewProfile())
             runOnUiThread {
                 txtResInfo.text = combo.toItsString()
-                txtHudCombo.text = "${combo.toItsString()}\n${describeFeatures(combo)}" +
+                txtHudCombo.text = "${combo.toItsString()}\n${describeFeatures(combo)} · ${if (useSurfaceView) "SurfaceView" else "TextureView"}" +
                     if (autoVideo) "\nvideo stream auto-added for VIDEO mode" else ""
                 txtHudStatus.visibility = android.view.View.GONE
                 applyPreviewTransform()
             }
-            val result = streamConfigurator.configureFromCombo(combo, texture, recorderController)
-            if (result.notes.isNotEmpty()) {
-                runOnUiThread {
-                    txtHudStatus.text = result.notes.joinToString(" · ")
-                    txtHudStatus.visibility = android.view.View.VISIBLE
+            if (texture != null) {
+                configureCombo(combo) { size ->
+                    texture.setDefaultBufferSize(size.width, size.height)
+                    Surface(texture)
                 }
+            } else {
+                awaitSurfaceViewSize(previewSize) { surface -> configureCombo(combo) { surface } }
             }
             return
         }
@@ -576,6 +672,17 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
         )
     }
 
+    /** Camera thread. */
+    private fun configureCombo(combo: FeatureCombo, onScreenSurface: (Size) -> Surface) {
+        val result = streamConfigurator.configureFromCombo(combo, onScreenSurface, recorderController)
+        if (result.notes.isNotEmpty()) {
+            runOnUiThread {
+                txtHudStatus.text = result.notes.joinToString(" · ")
+                txtHudStatus.visibility = android.view.View.VISIBLE
+            }
+        }
+    }
+
     override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
         super.onConfigurationChanged(newConfig)
         // The view is re-laid out after this callback; apply the transform once the new size is known.
@@ -589,9 +696,7 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
             if (launchManager.syncSwitch && pendingId != null) {
                 pendingCameraId = null
                 Log.d("MainActivity", "onCameraClosed: Triggering delayed open for pending camera: $pendingId")
-                if (textureView.isAvailable) {
-                    cameraEngine.openCamera(pendingId, launchManager.previewSize, launchManager.captureSize, launchManager.eisMode, launchManager.hdrProfile)
-                }
+                if (previewTargetReady()) openCamera(pendingId)
             }
         }
     }

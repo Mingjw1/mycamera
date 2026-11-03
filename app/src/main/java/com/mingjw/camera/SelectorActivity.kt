@@ -309,9 +309,12 @@ class SelectorActivity : AppCompatActivity() {
         onAnyChange()
     }
 
-    /** Only consumers MainActivity can actually produce (TextureView / MediaRecorder). view and codec remain query-only via adb. */
+    /**
+     * Only consumers MainActivity can actually produce (TextureView / SurfaceView / MediaRecorder);
+     * the first texture-or-view stream decides which view shows the preview. codec remains query-only via adb.
+     */
     private fun consumersFor(format: Int): List<ConsumerType> =
-        if (format == ImageFormat.PRIVATE) listOf(ConsumerType.SURFACE_TEXTURE, ConsumerType.MEDIA_RECORDER)
+        if (format == ImageFormat.PRIVATE) listOf(ConsumerType.SURFACE_TEXTURE, ConsumerType.SURFACE_VIEW, ConsumerType.MEDIA_RECORDER)
         else listOf(ConsumerType.IMAGE_READER)
 
     private fun wantHlg10(): Boolean = selectedProfile() != DynamicRangeProfiles.STANDARD
