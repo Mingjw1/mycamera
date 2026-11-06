@@ -45,7 +45,8 @@ class MediaRepository(private val context: Context) {
                     values.put(MediaStore.MediaColumns.IS_PENDING, 0)
                     context.contentResolver.update(it, values, null, null)
                 }
-                
+                Log.d("MediaRepository", "Image saved: $filename (${bytes.size} bytes)")
+
                 callback(decodeThumbnail(bytes))
             } catch (e: Exception) {
                 Log.e("MediaRepository", "Image save failed", e)

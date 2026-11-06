@@ -302,19 +302,37 @@ class CameraEngine(private val context: Context, private val backgroundHandler: 
             builder.set(CaptureRequest.JPEG_ORIENTATION, jpegOrientation)
             
             zoomController.applyZoom(zoomController.getGlobalZoom(), builder)
-            
+
+            // Session keys must match the preview request: a still request with different values (e.g. the
+            // STILL_CAPTURE template's stabilization OFF vs. the preview's PREVIEW_STABILIZATION) makes the HAL
+            // answer isReconfigurationRequired=true, and the framework drains + reconfigures the whole session
+            // around the capture — and again when preview resumes — which flashes the preview.
+            previewRequestBuilder?.let { preview ->
+                characteristics.availableSessionKeys?.forEach { key -> copyKey(preview, builder, key) }
+            }
+
             session.stopRepeating()
             session.capture(builder.build(), object : CameraCaptureSession.CaptureCallback() {
                 override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
+                    Log.d("CameraEngine", "takePicture: onCaptureCompleted frame=${result.frameNumber}")
                     updateRepeatingRequest()
                 }
                 override fun onCaptureFailed(session: CameraCaptureSession, request: CaptureRequest, failure: CaptureFailure) {
+                    Log.e("CameraEngine", "takePicture: onCaptureFailed frame=${failure.frameNumber} reason=${failure.reason} " +
+                        "imageCaptured=${failure.wasImageCaptured()}")
                     updateRepeatingRequest()
+                }
+                override fun onCaptureBufferLost(session: CameraCaptureSession, request: CaptureRequest, target: Surface, frameNumber: Long) {
+                    Log.e("CameraEngine", "takePicture: onCaptureBufferLost frame=$frameNumber")
                 }
             }, backgroundHandler)
         } catch (e: Exception) {
             Log.e("CameraEngine", "Failed to take picture", e)
         }
+    }
+
+    private fun <T> copyKey(from: CaptureRequest.Builder, to: CaptureRequest.Builder, key: CaptureRequest.Key<T>) {
+        to.set(key, from.get(key))
     }
 
     fun setZoom(zoom: Float) {
