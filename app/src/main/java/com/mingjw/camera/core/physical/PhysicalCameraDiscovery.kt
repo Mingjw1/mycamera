@@ -47,6 +47,7 @@ object PhysicalCameraDiscovery {
                     val activeArray = physChars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
                     val physMap = physChars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
                     val physJpegSizes = physMap?.getOutputSizes(ImageFormat.JPEG)?.toList() ?: emptyList()
+                    val physYuvSizes = physMap?.getOutputSizes(ImageFormat.YUV_420_888)?.toList() ?: emptyList()
 
                     physicalList.add(
                         PhysicalCameraInfo(
@@ -55,7 +56,8 @@ object PhysicalCameraDiscovery {
                             focalLengths = focalLengths,
                             apertures = apertures,
                             activeArraySize = activeArray,
-                            supportedJpegSizes = physJpegSizes
+                            supportedJpegSizes = physJpegSizes,
+                            supportedYuvSizes = physYuvSizes
                         )
                     )
                 } catch (e: Exception) {

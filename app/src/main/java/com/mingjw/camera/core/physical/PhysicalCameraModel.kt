@@ -13,7 +13,9 @@ data class PhysicalCameraInfo(
     val focalLengths: List<Float>,
     val apertures: List<Float>,
     val activeArraySize: Rect?,
-    val supportedJpegSizes: List<Size>
+    val supportedJpegSizes: List<Size>,
+    /** YUV_420_888 output sizes; physical still streams use YUV because HALs may route a physical JPEG stream to the logical pipeline. */
+    val supportedYuvSizes: List<Size> = emptyList()
 ) {
     /**
      * Approximate 35mm-equivalent focal length classification or description.

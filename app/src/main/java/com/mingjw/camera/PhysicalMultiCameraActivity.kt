@@ -12,8 +12,8 @@ import android.graphics.SurfaceTexture
 import android.hardware.camera2.*
 import android.hardware.camera2.params.OutputConfiguration
 import android.hardware.camera2.params.SessionConfiguration
-import android.media.ExifInterface
 import android.media.ImageReader
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
@@ -26,6 +26,7 @@ import android.view.Surface
 import android.view.TextureView
 import android.view.View
 import android.widget.*
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
@@ -39,17 +40,22 @@ import com.mingjw.camera.core.combo.JpegOrientation
 import com.mingjw.camera.core.combo.PreviewTransform
 import com.mingjw.camera.core.combo.ZoomMapping
 import com.mingjw.camera.core.physical.*
-import java.io.ByteArrayInputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 
 class PhysicalMultiCameraActivity : AppCompatActivity() {
 
     companion object {
         const val EXTRA_CAMERA_ID = "extra_camera_id"
         private const val TAG = "PhysicalMultiCamAct"
+        /** Every Camera2 call and callback is traced under this tag: `adb logcat -s PhysCamApi` gives the full flow. */
+        private const val API_TAG = "PhysCamApi"
         private const val PERMISSIONS_REQUEST_CODE = 2001
+        /** How long after onCaptureCompleted a stream's image may still arrive before it counts as a buffer error. */
+        private const val IMAGE_ARRIVAL_TIMEOUT_MS = 3000L
+        private const val YUV_JPEG_QUALITY = 95
     }
 
     private lateinit var cameraManager: CameraManager
@@ -350,17 +356,14 @@ class PhysicalMultiCameraActivity : AppCompatActivity() {
         val info = logicalInfo ?: return
         val availableSizes = when (val target = selectedTarget) {
             is PhysicalCaptureTarget.Logical -> info.supportedJpegSizes
+            // Physical stills are YUV streams (see reconfigureSession), so offer YUV sizes
             is PhysicalCaptureTarget.SinglePhysical -> {
-                val phys = info.physicalCameras.firstOrNull { it.id == target.physicalCameraId }
-                phys?.supportedJpegSizes ?: info.supportedJpegSizes
+                info.physicalCameras.firstOrNull { it.id == target.physicalCameraId }?.supportedYuvSizes ?: emptyList()
             }
             is PhysicalCaptureTarget.ConcurrentAll -> {
                 // Intersect or find compatible sizes across all physical cameras
-                val allSizes = info.physicalCameras.map { it.supportedJpegSizes.toSet() }
-                if (allSizes.isNotEmpty()) {
-                    val common = allSizes.reduce { acc, set -> acc.intersect(set) }.toList()
-                    if (common.isNotEmpty()) common else info.supportedJpegSizes
-                } else info.supportedJpegSizes
+                val allSizes = info.physicalCameras.map { it.supportedYuvSizes.toSet() }
+                if (allSizes.isNotEmpty()) allSizes.reduce { acc, set -> acc.intersect(set) }.toList() else emptyList()
             }
         }.sortedByDescending { it.width * it.height }
 
@@ -401,22 +404,30 @@ class PhysicalMultiCameraActivity : AppCompatActivity() {
         val handler = backgroundHandler ?: return
         log("Opening camera $currentLogicalId...")
         try {
+            apiLog("CameraManager.openCamera(cameraId=$currentLogicalId)")
             cameraManager.openCamera(currentLogicalId, object : CameraDevice.StateCallback() {
                 override fun onOpened(camera: CameraDevice) {
+                    apiLog("CameraDevice.StateCallback.onOpened(cameraId=${camera.id})")
                     cameraDevice = camera
                     log("Camera $currentLogicalId opened successfully.")
                     mainHandler.post { reconfigureSession() }
                 }
                 override fun onDisconnected(camera: CameraDevice) {
+                    apiLog("CameraDevice.StateCallback.onDisconnected(cameraId=${camera.id})")
                     log("Camera $currentLogicalId disconnected.")
                     closeCamera()
                 }
                 override fun onError(camera: CameraDevice, error: Int) {
+                    apiLog("CameraDevice.StateCallback.onError(cameraId=${camera.id}, error=${Camera2ApiNames.deviceError(error)})")
                     log("Camera $currentLogicalId onError: $error")
                     closeCamera()
                 }
+                override fun onClosed(camera: CameraDevice) {
+                    apiLog("CameraDevice.StateCallback.onClosed(cameraId=${camera.id})")
+                }
             }, handler)
         } catch (e: Exception) {
+            apiLog("CameraManager.openCamera(cameraId=$currentLogicalId) threw ${e.javaClass.simpleName}: ${e.message}")
             log("Failed to open camera $currentLogicalId: ${e.message}")
         }
     }
@@ -427,7 +438,10 @@ class PhysicalMultiCameraActivity : AppCompatActivity() {
         val handler = backgroundHandler ?: return
 
         // Clean up previous readers & session
-        captureSession?.close()
+        captureSession?.let {
+            apiLog("CameraCaptureSession.close() (previous session, before reconfigure)")
+            it.close()
+        }
         captureSession = null
         activeImageReaders.values.forEach { it.close() }
         activeImageReaders.clear()
@@ -441,6 +455,8 @@ class PhysicalMultiCameraActivity : AppCompatActivity() {
         val previewConfig = OutputConfiguration(surface)
 
         val outputConfigs = mutableListOf(previewConfig)
+        // Human-readable description of each OutputConfiguration, in the same order, for the API trace
+        val outputDescs = mutableListOf("preview: SurfaceTexture ${previewSize.width}x${previewSize.height}, physicalCameraId=<none>")
 
         // 2. Still OutputConfigurations
         when (val target = selectedTarget) {
@@ -449,29 +465,35 @@ class PhysicalMultiCameraActivity : AppCompatActivity() {
                 activeImageReaders["logical"] = reader
                 val stillConfig = OutputConfiguration(reader.surface)
                 outputConfigs.add(stillConfig)
+                outputDescs.add("logical: ImageReader ${selectedStillSize.width}x${selectedStillSize.height} JPEG, physicalCameraId=<none>")
                 log("Added logical still stream: ${selectedStillSize.width}x${selectedStillSize.height}")
             }
+            // Physical stills use YUV, not JPEG: the MTK HAL files every BLOB stream under the logical JPEG slot and
+            // ignores its physicalCameraId, so a physical JPEG stream silently gets the master sensor's image.
+            // Physical YUV streams go through the HAL's real physical-stream path; the app encodes JPEG itself.
             is PhysicalCaptureTarget.SinglePhysical -> {
-                val reader = ImageReader.newInstance(selectedStillSize.width, selectedStillSize.height, ImageFormat.JPEG, 2)
+                val reader = ImageReader.newInstance(selectedStillSize.width, selectedStillSize.height, ImageFormat.YUV_420_888, 2)
                 activeImageReaders[target.physicalCameraId] = reader
                 val stillConfig = OutputConfiguration(reader.surface).apply {
                     setPhysicalCameraId(target.physicalCameraId)
                 }
                 outputConfigs.add(stillConfig)
-                log("Added physical still stream bound to ID ${target.physicalCameraId}: ${selectedStillSize.width}x${selectedStillSize.height}")
+                outputDescs.add("${target.physicalCameraId}: ImageReader ${selectedStillSize.width}x${selectedStillSize.height} YUV_420_888, physicalCameraId=${target.physicalCameraId}")
+                log("Added physical YUV still stream bound to ID ${target.physicalCameraId}: ${selectedStillSize.width}x${selectedStillSize.height}")
             }
             is PhysicalCaptureTarget.ConcurrentAll -> {
                 val info = logicalInfo
                 info?.physicalCameras?.forEach { phys ->
-                    val size = phys.supportedJpegSizes.firstOrNull { it == selectedStillSize }
-                        ?: phys.supportedJpegSizes.firstOrNull() ?: selectedStillSize
-                    val reader = ImageReader.newInstance(size.width, size.height, ImageFormat.JPEG, 2)
+                    val size = phys.supportedYuvSizes.firstOrNull { it == selectedStillSize }
+                        ?: phys.supportedYuvSizes.maxByOrNull { it.width * it.height } ?: selectedStillSize
+                    val reader = ImageReader.newInstance(size.width, size.height, ImageFormat.YUV_420_888, 2)
                     activeImageReaders[phys.id] = reader
                     val stillConfig = OutputConfiguration(reader.surface).apply {
                         setPhysicalCameraId(phys.id)
                     }
                     outputConfigs.add(stillConfig)
-                    log("Added concurrent physical stream for ID ${phys.id}: ${size.width}x${size.height}")
+                    outputDescs.add("${phys.id}: ImageReader ${size.width}x${size.height} YUV_420_888, physicalCameraId=${phys.id}")
+                    log("Added concurrent physical YUV stream for ID ${phys.id}: ${size.width}x${size.height}")
                 }
             }
         }
@@ -482,26 +504,43 @@ class PhysicalMultiCameraActivity : AppCompatActivity() {
             mainExecutor,
             object : CameraCaptureSession.StateCallback() {
                 override fun onConfigured(session: CameraCaptureSession) {
+                    apiLog("CameraCaptureSession.StateCallback.onConfigured()")
                     captureSession = session
                     log("CaptureSession CONFIGURED successfully!")
                     startRepeatingPreview()
                 }
                 override fun onConfigureFailed(session: CameraCaptureSession) {
+                    apiLog("CameraCaptureSession.StateCallback.onConfigureFailed()")
                     val errorMsg = "CaptureSession configuration FAILED on Camera $currentLogicalId with target $selectedTarget! HAL rejected physical stream combination."
                     log("ERROR: $errorMsg")
-                    mainHandler.post {
-                        txtCaptureSummary.text = errorMsg
-                        txtCaptureSummary.setTextColor(0xFFFF5252.toInt())
-                        Toast.makeText(this@PhysicalMultiCameraActivity, errorMsg, Toast.LENGTH_LONG).show()
-                        // Exception removed to prevent app crash
-                    }
+                    mainHandler.post { showCaptureError(errorMsg) }
+                }
+                override fun onReady(session: CameraCaptureSession) {
+                    apiLog("CameraCaptureSession.StateCallback.onReady()")
+                }
+                override fun onActive(session: CameraCaptureSession) {
+                    apiLog("CameraCaptureSession.StateCallback.onActive()")
+                }
+                override fun onClosed(session: CameraCaptureSession) {
+                    apiLog("CameraCaptureSession.StateCallback.onClosed()")
                 }
             }
         )
 
+        val outputsTrace = outputDescs.mapIndexed { i, d -> "    [$i] $d" }.joinToString("\n")
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            try {
+                val supported = camera.isSessionConfigurationSupported(sessionConfig)
+                apiLog("CameraDevice.isSessionConfigurationSupported(SESSION_REGULAR) = $supported, outputs:\n$outputsTrace")
+            } catch (e: Exception) {
+                apiLog("CameraDevice.isSessionConfigurationSupported(SESSION_REGULAR) threw ${e.javaClass.simpleName}: ${e.message}")
+            }
+        }
         try {
+            apiLog("CameraDevice.createCaptureSession(SESSION_REGULAR), outputs:\n$outputsTrace")
             camera.createCaptureSession(sessionConfig)
         } catch (e: Exception) {
+            apiLog("CameraDevice.createCaptureSession() threw ${e.javaClass.simpleName}: ${e.message}")
             log("Exception creating session: ${e.message}")
         }
     }
@@ -513,13 +552,16 @@ class PhysicalMultiCameraActivity : AppCompatActivity() {
         val handler = backgroundHandler ?: return
 
         try {
+            apiLog("CameraDevice.createCaptureRequest(${Camera2ApiNames.template(CameraDevice.TEMPLATE_PREVIEW)})")
             val builder = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
             builder.addTarget(surface)
             builder.set(CaptureRequest.CONTROL_ZOOM_RATIO, currentZoom)
             previewRequestBuilder = builder
 
-            session.setRepeatingRequest(builder.build(), previewCaptureCallback, handler)
+            val sequenceId = session.setRepeatingRequest(builder.build(), previewCaptureCallback, handler)
+            apiLog("CameraCaptureSession.setRepeatingRequest(targets=[preview], zoom=$currentZoom) -> sequenceId=$sequenceId")
         } catch (e: Exception) {
+            apiLog("CameraCaptureSession.setRepeatingRequest() threw ${e.javaClass.simpleName}: ${e.message}")
             log("Failed to start repeating preview: ${e.message}")
         }
     }
@@ -549,6 +591,19 @@ class PhysicalMultiCameraActivity : AppCompatActivity() {
                 txtPreviewMeta.text = "Preview: ${previewSize.width}x${previewSize.height} · Zoom ${ZoomMapping.label(zoom)} · $aeStr"
             }
         }
+
+        // Per-frame preview completions are not traced (too noisy); only the abnormal callbacks are
+        override fun onCaptureFailed(session: CameraCaptureSession, request: CaptureRequest, failure: CaptureFailure) {
+            apiLog("[preview] CaptureCallback.onCaptureFailed(${describeFailure(failure)})")
+        }
+
+        override fun onCaptureBufferLost(session: CameraCaptureSession, request: CaptureRequest, target: Surface, frameNumber: Long) {
+            apiLog("[preview] CaptureCallback.onCaptureBufferLost(stream=${streamKeyOf(target)}, frameNumber=$frameNumber)")
+        }
+
+        override fun onCaptureSequenceAborted(session: CameraCaptureSession, sequenceId: Int) {
+            apiLog("[preview] CaptureCallback.onCaptureSequenceAborted(sequenceId=$sequenceId)")
+        }
     }
 
     // ---------- Zoom Management ----------
@@ -570,8 +625,10 @@ class PhysicalMultiCameraActivity : AppCompatActivity() {
         val handler = backgroundHandler ?: return
         try {
             builder.set(CaptureRequest.CONTROL_ZOOM_RATIO, currentZoom)
-            session.setRepeatingRequest(builder.build(), previewCaptureCallback, handler)
+            val sequenceId = session.setRepeatingRequest(builder.build(), previewCaptureCallback, handler)
+            apiLog("CameraCaptureSession.setRepeatingRequest(targets=[preview], zoom=$currentZoom) -> sequenceId=$sequenceId")
         } catch (e: Exception) {
+            apiLog("CameraCaptureSession.setRepeatingRequest() threw ${e.javaClass.simpleName}: ${e.message}")
             Log.e(TAG, "Failed to apply zoom", e)
         }
     }
@@ -589,8 +646,10 @@ class PhysicalMultiCameraActivity : AppCompatActivity() {
         log("Triggering still capture for $selectedTarget...")
 
         val builder = try {
+            apiLog("CameraDevice.createCaptureRequest(${Camera2ApiNames.template(CameraDevice.TEMPLATE_STILL_CAPTURE)})")
             camera.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE)
         } catch (e: Exception) {
+            apiLog("CameraDevice.createCaptureRequest() threw ${e.javaClass.simpleName}: ${e.message}")
             log("Failed to create capture request: ${e.message}")
             btnTakePicture.isEnabled = true
             return
@@ -628,8 +687,10 @@ class PhysicalMultiCameraActivity : AppCompatActivity() {
                 try {
                     builder.setPhysicalCameraKey(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON, targetPhysId)
                     builder.setPhysicalCameraKey(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE, targetPhysId)
+                    apiLog("CaptureRequest.Builder.setPhysicalCameraKey(AE_MODE, AF_MODE, physicalCameraId=$targetPhysId) ok")
                     log("Injected physicalCameraSettings for Physical ID: $targetPhysId")
                 } catch (e: Exception) {
+                    apiLog("CaptureRequest.Builder.setPhysicalCameraKey(physicalCameraId=$targetPhysId) threw ${e.javaClass.simpleName}: ${e.message}")
                     log("setPhysicalCameraKey note: ${e.message}")
                 }
             }
@@ -644,54 +705,60 @@ class PhysicalMultiCameraActivity : AppCompatActivity() {
         // Setup image listeners for each reader
         val receivedImages = mutableListOf<CapturedImageItem>()
         val expectedImagesCount = activeImageReaders.size
+        // Set on the main thread once the result arrives; the capture only succeeds when every stream also delivered its image
+        var pendingReport: PhysicalCaptureReport? = null
+        // EXIF values per stream key, taken from that stream's own (logical or physical) capture result
+        var pendingExif: Map<String, CaptureExifInfo> = emptyMap()
+
+        fun finishIfAllImagesReceived() {
+            val report = pendingReport ?: return
+            val images = synchronized(receivedImages) {
+                if (receivedImages.size < expectedImagesCount) return
+                receivedImages.toList()
+            }
+            val exifByStream = pendingExif
+            pendingReport = null
+            btnTakePicture.isEnabled = true
+            updateReportUI(report.copy(images = images))
+
+            handler.post {
+                for (item in images) {
+                    val info = exifByStream.getValue(item.cameraId)
+                    val tagged = try {
+                        // Physical streams are YUV encoded by the app, so their JPEG needs the orientation too
+                        val orientation = if (item.cameraId == "logical") null else jpegOrientation
+                        CaptureExifInfo.applyTo(item.bytes, info, cacheDir, orientation)
+                    } catch (e: Exception) {
+                        val errorMsg = "Capture FAILED: could not write EXIF for stream '${item.cameraId}': ${e.message}"
+                        log("FATAL: $errorMsg")
+                        mainHandler.post { showCaptureError(errorMsg) }
+                        return@post
+                    }
+                    log("EXIF written for stream '${item.cameraId}': $info")
+                    mediaRepo.saveImage(tagged) { }
+                }
+            }
+        }
 
         activeImageReaders.forEach { (targetKey, reader) ->
             reader.setOnImageAvailableListener({ r ->
                 val image = r.acquireLatestImage() ?: return@setOnImageAvailableListener
-                val bytes = ImageUtils.imageToByteArray(image)
+                apiLog("ImageReader.onImageAvailable(stream=$targetKey, ${image.width}x${image.height}, " +
+                    "format=${Camera2ApiNames.imageFormat(image.format)}, timestamp=${image.timestamp})")
+                val bytes = if (image.format == ImageFormat.YUV_420_888) ImageUtils.yuvToJpeg(image, YUV_JPEG_QUALITY)
+                    else ImageUtils.imageToByteArray(image)
                 val width = image.width
                 val height = image.height
                 image.close()
-
-                // Validate JPEG EXIF if targeted to a single physical camera
-                if (selectedTarget is PhysicalCaptureTarget.SinglePhysical) {
-                    val targetPhysId = (selectedTarget as PhysicalCaptureTarget.SinglePhysical).physicalCameraId
-                    val expectedFocals = logicalInfo?.physicalCameras?.firstOrNull { it.id == targetPhysId }?.focalLengths ?: emptyList()
-                    try {
-                        val exif = ExifInterface(ByteArrayInputStream(bytes))
-                        val exifFocal = exif.getAttributeDouble(ExifInterface.TAG_FOCAL_LENGTH, -1.0)
-                        if (exifFocal > 0 && expectedFocals.isNotEmpty()) {
-                            val matched = expectedFocals.any { Math.abs(it.toDouble() - exifFocal) < 0.4 }
-                            if (!matched) {
-                                val errorMsg = "ASSERTION FAILED: Image EXIF focal length is ${exifFocal}mm, but requested Physical Camera '$targetPhysId' expected $expectedFocals! HAL silently fell back to another sensor (e.g. Master)."
-                                log("FATAL: $errorMsg")
-                                mainHandler.post {
-                                    btnTakePicture.isEnabled = true
-                                    txtCaptureSummary.text = errorMsg
-                                    txtCaptureSummary.setTextColor(0xFFFF5252.toInt())
-                                    Toast.makeText(this@PhysicalMultiCameraActivity, errorMsg, Toast.LENGTH_LONG).show()
-                                    // Exception removed to prevent app crash
-                                }
-                                return@setOnImageAvailableListener
-                            } else {
-                                log("�?EXIF Validation Passed: Focal length ${exifFocal}mm matches Physical Camera '$targetPhysId'")
-                            }
-                        }
-                    } catch (e: Exception) {
-                        Log.w(TAG, "EXIF check error: ${e.message}")
-                    }
-                }
 
                 synchronized(receivedImages) {
                     receivedImages.add(CapturedImageItem(targetKey, width, height, bytes))
                     log("Image buffer received from $targetKey: ${width}x$height (${bytes.size / 1024} KB)")
 
-                    // Save image to gallery
-                    mediaRepo.saveImage(bytes) { }
-
                     if (receivedImages.size == expectedImagesCount) {
                         mainHandler.post {
                             displayCapturedImages(receivedImages)
+                            finishIfAllImagesReceived()
                         }
                     }
                 }
@@ -699,14 +766,26 @@ class PhysicalMultiCameraActivity : AppCompatActivity() {
         }
 
         try {
-            session.capture(builder.build(), object : CameraCaptureSession.CaptureCallback() {
+            val request = builder.build()
+            val sequenceId = session.capture(request, object : CameraCaptureSession.CaptureCallback() {
                 override fun onCaptureStarted(session: CameraCaptureSession, request: CaptureRequest, timestamp: Long, frameNumber: Long) {
+                    apiLog("CaptureCallback.onCaptureStarted(frameNumber=$frameNumber, timestamp=$timestamp)")
                     log("Capture STARTED: Frame #$frameNumber (ts=$timestamp)")
+                }
+
+                override fun onCaptureProgressed(session: CameraCaptureSession, request: CaptureRequest, partialResult: CaptureResult) {
+                    apiLog("CaptureCallback.onCaptureProgressed(frameNumber=${partialResult.frameNumber})")
                 }
 
                 override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
                     val latencyMs = SystemClock.elapsedRealtime() - startTimeMs
                     val previewActiveId = result.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID)
+                    val physicalTrace = result.physicalCameraTotalResults.map { (id, r) ->
+                        "$id{exposure=${r.get(CaptureResult.SENSOR_EXPOSURE_TIME)}, iso=${r.get(CaptureResult.SENSOR_SENSITIVITY)}, " +
+                            "focal=${r.get(CaptureResult.LENS_FOCAL_LENGTH)}, timestamp=${r.get(CaptureResult.SENSOR_TIMESTAMP)}}"
+                    }
+                    apiLog("CaptureCallback.onCaptureCompleted(frameNumber=${result.frameNumber}, sequenceId=${result.sequenceId}, " +
+                        "LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID=$previewActiveId, physicalCameraTotalResults=$physicalTrace)")
                     log("Capture COMPLETED in ${latencyMs}ms!")
                     log(" -> Target Stream: $selectedTarget")
                     log(" -> Preview Logical Stream Active Sensor: ID ${previewActiveId ?: "$currentLogicalId (Primary)"}")
@@ -726,77 +805,131 @@ class PhysicalMultiCameraActivity : AppCompatActivity() {
                         log("    * Physical Camera #$physId Metadata: ${lensMeta.formattedSummary}")
                     }
 
-                    // STRICT VALIDATION: If a specific physical camera was targeted, assert that HAL actually outputted for that physical ID
-                    if (selectedTarget is PhysicalCaptureTarget.SinglePhysical) {
-                        val targetPhysId = (selectedTarget as PhysicalCaptureTarget.SinglePhysical).physicalCameraId
-                        val targetPhysResult = physResults[targetPhysId]
-                        if (targetPhysResult == null) {
-                            val errorMsg = "ASSERTION FAILED: Requested Physical Camera '$targetPhysId', but TotalCaptureResult contains NO physical result for '$targetPhysId'! Keys returned: ${physResults.keys}. HAL did not execute capture on target physical sensor."
-                            log("FATAL: $errorMsg")
-                            mainHandler.post {
-                                btnTakePicture.isEnabled = true
-                                txtCaptureSummary.text = errorMsg
-                                txtCaptureSummary.setTextColor(0xFFFF5252.toInt())
-                                Toast.makeText(this@PhysicalMultiCameraActivity, errorMsg, Toast.LENGTH_LONG).show()
-                                // Exception removed to prevent app crash
+                    // Every stream's image gets its EXIF from that stream's own result; a result that can't supply it fails the capture
+                    val exifByStream = mutableMapOf<String, CaptureExifInfo>()
+                    for (streamKey in activeImageReaders.keys) {
+                        val streamResult: CaptureResult? = if (streamKey == "logical") result else physResults[streamKey]
+                        val failReason = if (streamResult == null) {
+                            "no physical result for requested Physical Camera '$streamKey' (keys returned: ${physResults.keys})"
+                        } else {
+                            when (val parsed = CaptureExifInfo.parse(
+                                streamResult.get(CaptureResult.SENSOR_EXPOSURE_TIME),
+                                streamResult.get(CaptureResult.SENSOR_SENSITIVITY),
+                                streamResult.get(CaptureResult.LENS_FOCAL_LENGTH),
+                                streamResult.get(CaptureResult.LENS_APERTURE)
+                            )) {
+                                is CaptureExifInfo.Parsed.Ok -> { exifByStream[streamKey] = parsed.info; null }
+                                is CaptureExifInfo.Parsed.Missing ->
+                                    "EXIF unavailable: result for stream '$streamKey' lacks ${parsed.keys}, sensor '$streamKey' did not produce this frame"
                             }
-                            return
                         }
-
-                        val expectedFocals = logicalInfo?.physicalCameras?.firstOrNull { it.id == targetPhysId }?.focalLengths ?: emptyList()
-                        val actualFocal = targetPhysResult.get(CaptureResult.LENS_FOCAL_LENGTH)
-                        if (expectedFocals.isNotEmpty() && actualFocal != null) {
-                            val matched = expectedFocals.any { Math.abs(it - actualFocal) < 0.4f }
-                            if (!matched) {
-                                val errorMsg = "ASSERTION FAILED: Target Physical Camera '$targetPhysId' expected focal length $expectedFocals, but HAL returned ${actualFocal}mm! Image was NOT taken by Physical Camera '$targetPhysId'."
-                                log("FATAL: $errorMsg")
-                                mainHandler.post {
-                                    btnTakePicture.isEnabled = true
-                                    txtCaptureSummary.text = errorMsg
-                                    txtCaptureSummary.setTextColor(0xFFFF5252.toInt())
-                                    Toast.makeText(this@PhysicalMultiCameraActivity, errorMsg, Toast.LENGTH_LONG).show()
-                                    // Exception removed to prevent app crash
-                                }
-                                return
-                            }
+                        if (failReason != null) {
+                            failCapture(failReason, result.frameNumber)
+                            return
                         }
                     }
 
                     mainHandler.post {
-                        btnTakePicture.isEnabled = true
-                        updateReportUI(
-                            PhysicalCaptureReport(
-                                target = selectedTarget,
-                                activePhysicalId = previewActiveId,
-                                latencyMs = latencyMs,
-                                timestampNs = result.get(CaptureResult.SENSOR_TIMESTAMP) ?: 0L,
-                                physicalMetadata = physicalMetaMap,
-                                images = receivedImages,
-                                isSuccess = true
-                            )
+                        pendingExif = exifByStream
+                        pendingReport = PhysicalCaptureReport(
+                            target = selectedTarget,
+                            activePhysicalId = previewActiveId,
+                            latencyMs = latencyMs,
+                            timestampNs = result.get(CaptureResult.SENSOR_TIMESTAMP) ?: 0L,
+                            physicalMetadata = physicalMetaMap,
+                            images = emptyList(),
+                            isSuccess = true
                         )
+                        finishIfAllImagesReceived()
+                        if (pendingReport == null) return@post
+
+                        // A requested stream that never delivers its image is a buffer error, even if the HAL didn't report one
+                        mainHandler.postDelayed({
+                            if (pendingReport == null) return@postDelayed
+                            val receivedKeys = synchronized(receivedImages) { receivedImages.map { it.cameraId }.toSet() }
+                            val missing = activeImageReaders.keys - receivedKeys
+                            failCapture("buffer error: no image for stream(s) $missing within ${IMAGE_ARRIVAL_TIMEOUT_MS}ms after capture completed", result.frameNumber)
+                        }, IMAGE_ARRIVAL_TIMEOUT_MS)
                     }
                 }
 
                 override fun onCaptureFailed(session: CameraCaptureSession, request: CaptureRequest, failure: CaptureFailure) {
+                    apiLog("CaptureCallback.onCaptureFailed(${describeFailure(failure)})")
+                    failCapture("HAL CaptureFailure ${describeFailure(failure)}", failure.frameNumber)
+                }
+
+                // A physical stream the HAL could not produce shows up here (buffer error) instead of an image
+                override fun onCaptureBufferLost(session: CameraCaptureSession, request: CaptureRequest, target: Surface, frameNumber: Long) {
+                    val streamKey = streamKeyOf(target)
+                    apiLog("CaptureCallback.onCaptureBufferLost(stream=$streamKey, frameNumber=$frameNumber)")
+                    failCapture("buffer lost for stream '$streamKey'", frameNumber)
+                }
+
+                override fun onCaptureSequenceCompleted(session: CameraCaptureSession, sequenceId: Int, frameNumber: Long) {
+                    apiLog("CaptureCallback.onCaptureSequenceCompleted(sequenceId=$sequenceId, frameNumber=$frameNumber)")
+                }
+
+                override fun onCaptureSequenceAborted(session: CameraCaptureSession, sequenceId: Int) {
+                    apiLog("CaptureCallback.onCaptureSequenceAborted(sequenceId=$sequenceId)")
+                }
+
+                /**
+                 * Single capture-fail path: HAL failures and the checks done here (missing EXIF metadata, missing image)
+                 * all end the capture the same way: nothing is saved and a dialog explains why. Every callback is still
+                 * traced above; only the first failure raises the dialog.
+                 */
+                private val failed = AtomicBoolean(false)
+
+                private fun failCapture(reason: String, frameNumber: Long) {
+                    if (!failed.compareAndSet(false, true)) return
                     val latencyMs = SystemClock.elapsedRealtime() - startTimeMs
-                    val errorMsg = "Capture FAILED on camera $currentLogicalId with target $selectedTarget! Reason=${failure.reason}, FrameNumber=${failure.frameNumber} in ${latencyMs}ms"
-                    log(errorMsg)
+                    val errorMsg = "Capture FAILED on camera $currentLogicalId with target $selectedTarget! Reason: $reason, FrameNumber=$frameNumber in ${latencyMs}ms"
+                    log("FATAL: $errorMsg")
                     mainHandler.post {
-                        btnTakePicture.isEnabled = true
-                        txtCaptureSummary.text = errorMsg
-                        txtCaptureSummary.setTextColor(0xFFFF5252.toInt())
-                        Toast.makeText(this@PhysicalMultiCameraActivity, errorMsg, Toast.LENGTH_LONG).show()
-                        // Exception removed to prevent app crash
+                        pendingReport = null
+                        showCaptureError(errorMsg)
                     }
                 }
             }, handler)
+            // Still requests target every configured ImageReader of this session (see the when() above)
+            apiLog("CameraCaptureSession.capture(${describeRequest(request, activeImageReaders.keys)}) -> sequenceId=$sequenceId")
         } catch (e: Exception) {
+            apiLog("CameraCaptureSession.capture() threw ${e.javaClass.simpleName}: ${e.message}")
             val errorMsg = "Exception issuing capture request on camera $currentLogicalId with target $selectedTarget: ${e.message}"
             log(errorMsg)
-            btnTakePicture.isEnabled = true
-            // Exception removed to prevent app crash
+            showCaptureError(errorMsg)
         }
+    }
+
+    private fun showCaptureError(errorMsg: String) {
+        btnTakePicture.isEnabled = true
+        txtCaptureSummary.text = errorMsg
+        txtCaptureSummary.setTextColor(0xFFFF5252.toInt())
+        if (isFinishing || isDestroyed) return
+        AlertDialog.Builder(this)
+            .setTitle("Capture failed")
+            .setMessage(errorMsg)
+            .setPositiveButton(android.R.string.ok, null)
+            .show()
+    }
+
+    /** Which configured output a surface belongs to: "preview", "logical", or a physical camera ID. */
+    private fun streamKeyOf(surface: Surface): String = when (surface) {
+        previewSurface -> "preview"
+        else -> activeImageReaders.entries.firstOrNull { it.value.surface == surface }?.key ?: "unknown"
+    }
+
+    private fun describeFailure(failure: CaptureFailure): String {
+        val physicalId = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) failure.physicalCameraId else null
+        return "reason=${Camera2ApiNames.failureReason(failure.reason)}, frameNumber=${failure.frameNumber}, " +
+            "sequenceId=${failure.sequenceId}, wasImageCaptured=${failure.wasImageCaptured()}, " +
+            "physicalCameraId=${physicalId ?: "<none: whole request>"}"
+    }
+
+    /** [targets] are the stream keys the request was built with ("preview", "logical" or physical camera IDs). */
+    private fun describeRequest(request: CaptureRequest, targets: Collection<String>): String {
+        return "targets=$targets, captureIntent=${Camera2ApiNames.captureIntent(request.get(CaptureRequest.CONTROL_CAPTURE_INTENT))}, " +
+            "noiseReductionMode=${request.get(CaptureRequest.NOISE_REDUCTION_MODE)}, zoom=${request.get(CaptureRequest.CONTROL_ZOOM_RATIO)}"
     }
 
     private fun calculateJpegOrientation(): Int {
@@ -877,8 +1010,18 @@ class PhysicalMultiCameraActivity : AppCompatActivity() {
         }
     }
 
+    /** Camera2 API trace: one line per call or callback, under [API_TAG], also mirrored to the on-screen console. */
+    private fun apiLog(message: String) {
+        Log.i(API_TAG, message)
+        appendConsole("[API] $message")
+    }
+
     private fun log(message: String) {
         Log.d(TAG, message)
+        appendConsole(message)
+    }
+
+    private fun appendConsole(message: String) {
         mainHandler.post {
             val timestamp = timeFormat.format(Date())
             val currentText = txtLogConsole.text.toString()
@@ -889,9 +1032,15 @@ class PhysicalMultiCameraActivity : AppCompatActivity() {
     }
 
     private fun closeCamera() {
-        captureSession?.close()
+        captureSession?.let {
+            apiLog("CameraCaptureSession.close()")
+            it.close()
+        }
         captureSession = null
-        cameraDevice?.close()
+        cameraDevice?.let {
+            apiLog("CameraDevice.close(cameraId=${it.id})")
+            it.close()
+        }
         cameraDevice = null
         activeImageReaders.values.forEach { it.close() }
         activeImageReaders.clear()
