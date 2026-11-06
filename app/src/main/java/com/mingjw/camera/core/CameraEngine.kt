@@ -103,6 +103,7 @@ class CameraEngine(private val context: Context, private val backgroundHandler: 
         hdrSurfaces: Set<Surface> = emptySet()
     ) {
         val camera = cameraDevice ?: return
+        lastLegacySession = { startPreview(previewSurface, otherSurfaces, isVideo, hdrSurfaces) }
         try {
             val template = if (isVideo) CameraDevice.TEMPLATE_RECORD else CameraDevice.TEMPLATE_PREVIEW
             val builder = camera.createCaptureRequest(template)
@@ -127,8 +128,13 @@ class CameraEngine(private val context: Context, private val backgroundHandler: 
                 override fun onConfigured(session: CameraCaptureSession) {
                     captureSession = session
                     updateRepeatingRequest()
+                    pendingSessionConfigured?.let { callback ->
+                        pendingSessionConfigured = null
+                        callback()
+                    }
                 }
                 override fun onConfigureFailed(session: CameraCaptureSession) {
+                    pendingSessionConfigured = null
                     Log.e("CameraEngine", "Failed to configure session (hdrProfile=$selectedHdrProfile)")
                 }
             }
@@ -172,6 +178,7 @@ class CameraEngine(private val context: Context, private val backgroundHandler: 
      */
     fun startSession(combo: FeatureCombo, surfaces: List<Pair<StreamSpec, Surface>>) {
         val camera = cameraDevice ?: return
+        lastLegacySession = null
         try {
             selectedEisMode = combo.stabilizationMode
             selectedHdrProfile = combo.dynamicRangeProfile
@@ -335,6 +342,28 @@ class CameraEngine(private val context: Context, private val backgroundHandler: 
         to.set(key, from.get(key))
     }
 
+    /** True while a device and a configured session exist, i.e. takePicture() will issue a request. */
+    val isCaptureReady: Boolean get() = cameraDevice != null && captureSession != null
+
+    /** Last legacy startPreview() call, replayed by [recreateLegacySession]. */
+    private var lastLegacySession: (() -> Unit)? = null
+    /** Called once after the next legacy session is configured (its repeating request already sent). */
+    private var pendingSessionConfigured: (() -> Unit)? = null
+
+    /**
+     * Test hook (CaptureTestCommand.reconfigFirst): recreates the legacy session with the same streams,
+     * like an app reconfiguring right before a capture. False on the feature-combination path.
+     * The streams are unchanged, so cameraserver skips the HAL configureStreams call ("SKIPPING CONFIG");
+     * the HAL only sees the repeating request stop and restart.
+     */
+    fun recreateLegacySession(onConfigured: () -> Unit): Boolean {
+        val restart = lastLegacySession ?: return false
+        if (cameraDevice == null) return false
+        pendingSessionConfigured = onConfigured
+        restart()
+        return true
+    }
+
     fun setZoom(zoom: Float) {
         val builder = previewRequestBuilder ?: return
         zoomController.applyZoom(zoom, builder)
@@ -342,6 +371,8 @@ class CameraEngine(private val context: Context, private val backgroundHandler: 
     }
 
     fun closeCamera() {
+        lastLegacySession = null
+        pendingSessionConfigured = null
         captureSession?.close()
         captureSession = null
         cameraDevice?.close()

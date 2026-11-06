@@ -1,8 +1,10 @@
 package com.mingjw.camera
 
 import android.Manifest
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.graphics.Matrix
@@ -12,6 +14,8 @@ import android.hardware.camera2.params.DynamicRangeProfiles
 import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import android.util.Size
 import android.view.ScaleGestureDetector
@@ -27,6 +31,7 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -84,6 +89,9 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
 
     private var backgroundThread: HandlerThread? = null
     private var backgroundHandler: Handler? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
+    /** Token of the pending CaptureTest shots on [mainHandler]. */
+    private val captureTestToken = Any()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -519,6 +527,42 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
         cameraEngine.takePicture(captureSurface)
     }
 
+    /** Receives CaptureTestCommand.ACTION broadcasts; registered only while resumed (see onResume/onPause). */
+    private val captureTestReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            runCaptureTest(CaptureTestCommand.parse(intent::getIntExtra, intent::getBooleanExtra, intent::getStringExtra))
+        }
+    }
+
+    /** adb-driven capture (see CaptureTestCommand); "CaptureTest" log lines mark each step for the HAL logs. */
+    private fun runCaptureTest(cmd: CaptureTestCommand) {
+        val tag = CaptureTestCommand.LOG_TAG
+        Log.i(tag, "tag=${cmd.tag} start count=${cmd.count} interval=${cmd.intervalMs}ms " +
+            "reconfig_first=${cmd.reconfigFirst} delay=${cmd.delayMs}ms")
+        val shoot = {
+            val start = SystemClock.uptimeMillis()
+            cmd.shotDelaysMs().forEachIndexed { i, delay ->
+                // Token-tagged so onPause can drop shots that have not fired yet
+                mainHandler.postAtTime({
+                    if (cameraEngine.isCaptureReady) {
+                        Log.i(tag, "tag=${cmd.tag} shot=${i + 1}/${cmd.count}")
+                        takePicture()
+                    } else {
+                        Log.w(tag, "tag=${cmd.tag} shot=${i + 1}/${cmd.count} skipped: no open camera/session")
+                    }
+                }, captureTestToken, start + delay)
+            }
+        }
+        if (!cmd.reconfigFirst) {
+            shoot()
+        } else if (!cameraEngine.recreateLegacySession {
+                Log.i(tag, "tag=${cmd.tag} session reconfigured")
+                shoot()
+            }) {
+            Log.w(tag, "tag=${cmd.tag} reconfig_first needs an open camera on the legacy pipeline, nothing done")
+        }
+    }
+
     private val zoom get() = cameraEngine.zoomController
 
     private fun setupZoomControls() {
@@ -588,9 +632,15 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
         super.onResume()
         orientationTracker.start()
         if (previewTargetReady()) openCamera() // else the TextureView listener opens it once available
+        // Exported: the sender is adb (shell uid)
+        ContextCompat.registerReceiver(
+            this, captureTestReceiver, IntentFilter(CaptureTestCommand.ACTION), ContextCompat.RECEIVER_EXPORTED
+        )
     }
 
     override fun onPause() {
+        unregisterReceiver(captureTestReceiver)
+        mainHandler.removeCallbacksAndMessages(captureTestToken)
         orientationTracker.stop()
         if (recorderController.isRecording) recorderController.toggleRecording()
         cancelSurfaceViewWait()
