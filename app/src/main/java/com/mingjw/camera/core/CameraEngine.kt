@@ -6,9 +6,12 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.hardware.camera2.*
 import android.hardware.camera2.params.DynamicRangeProfiles
+import android.hardware.camera2.params.MeteringRectangle
 import android.hardware.camera2.params.OutputConfiguration
 import android.hardware.camera2.params.SessionConfiguration
+import android.os.Build
 import android.os.Handler
+import android.os.SystemClock
 import android.util.Log
 import android.util.Size
 import android.view.Surface
@@ -21,15 +24,28 @@ import com.mingjw.camera.core.combo.StreamSpec
 
 class CameraEngine(private val context: Context, private val backgroundHandler: Handler) {
 
+    private companion object {
+        const val PRECAPTURE_POLL_MS = 30L
+        const val PRECAPTURE_MIN_MS = 300L
+        const val PRECAPTURE_TIMEOUT_MS = 3000L
+    }
+
     private val cameraManager = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
     private var cameraDevice: CameraDevice? = null
     private var captureSession: CameraCaptureSession? = null
     private var previewRequestBuilder: CaptureRequest.Builder? = null
+    /** Targets of [previewRequestBuilder], for still requests that also fill them (CaptureTestCommand.withRepeating). */
+    private var repeatingTargets: List<Surface> = emptyList()
     
     private var selectedEisMode = CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF
     private var selectedHdrProfile = 1L // DynamicRangeProfiles.STANDARD
 
     val zoomController = ZoomController()
+    /** Touch AF/AE, EV and 3A lock on the current repeating request. */
+    val manual3A: Manual3AController = Manual3AController(
+        repeat = { updateRepeatingRequest() },
+        captureOnce = { request -> captureSession?.capture(request, captureCallback, backgroundHandler) }
+    )
     var metadataProcessor = MetadataProcessor()
     val streamManager = StreamManager(context)
 
@@ -72,10 +88,12 @@ class CameraEngine(private val context: Context, private val backgroundHandler: 
                     listener?.onCameraOpened(characteristics)
                 }
                 override fun onDisconnected(camera: CameraDevice) {
+                    Log.w(CaptureTestCommand.LOG_TAG, "camera $cameraId disconnected")
                     closeCamera()
                     listener?.onCameraClosed()
                 }
                 override fun onError(camera: CameraDevice, error: Int) {
+                    Log.e(CaptureTestCommand.LOG_TAG, "camera $cameraId error=$error")
                     closeCamera()
                     listener?.onError(error)
                 }
@@ -87,6 +105,7 @@ class CameraEngine(private val context: Context, private val backgroundHandler: 
             }, backgroundHandler)
         } catch (e: Exception) {
             Log.e("CameraEngine", "Failed to open camera", e)
+            Log.e(CaptureTestCommand.LOG_TAG, "camera $cameraId open failed: ${e.message}")
         }
     }
 
@@ -115,6 +134,8 @@ class CameraEngine(private val context: Context, private val backgroundHandler: 
             }
             
             previewRequestBuilder = builder
+            manual3A.attach(builder, cameraManager.getCameraCharacteristics(camera.id))
+            repeatingTargets = if (isVideo) listOf(previewSurface) + otherSurfaces else listOf(previewSurface)
 
             // 1. Apply Video/Preview Stabilization (EIS)
             builder.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, selectedEisMode)
@@ -128,6 +149,7 @@ class CameraEngine(private val context: Context, private val backgroundHandler: 
                 override fun onConfigured(session: CameraCaptureSession) {
                     captureSession = session
                     updateRepeatingRequest()
+                    Log.i(CaptureTestCommand.LOG_TAG, "ready camera=${camera.id} path=legacy")
                     pendingSessionConfigured?.let { callback ->
                         pendingSessionConfigured = null
                         callback()
@@ -136,6 +158,7 @@ class CameraEngine(private val context: Context, private val backgroundHandler: 
                 override fun onConfigureFailed(session: CameraCaptureSession) {
                     pendingSessionConfigured = null
                     Log.e("CameraEngine", "Failed to configure session (hdrProfile=$selectedHdrProfile)")
+                    Log.e(CaptureTestCommand.LOG_TAG, "session configure failed camera=${camera.id} path=legacy")
                 }
             }
 
@@ -190,9 +213,11 @@ class CameraEngine(private val context: Context, private val backgroundHandler: 
             val builder = camera.createCaptureRequest(template)
             OutputConfigFactory.applySessionParams(builder, combo)
             surfaces.filter { it.first.role != StreamRole.STILL }.forEach { builder.addTarget(it.second) }
+            repeatingTargets = surfaces.filter { it.first.role != StreamRole.STILL }.map { it.second }
             applyOisCoop(builder, camera.id, combo.stabilizationMode)
             zoomController.applyZoom(zoomController.getGlobalZoom(), builder)
             previewRequestBuilder = builder
+            manual3A.attach(builder, cameraManager.getCameraCharacteristics(camera.id))
 
             val outputs = surfaces.map { (spec, surface) ->
                 OutputConfigFactory.withSurface(spec, surface, combo.dynamicRangeProfile)
@@ -207,9 +232,11 @@ class CameraEngine(private val context: Context, private val backgroundHandler: 
                         captureSession = session
                         metadataProcessor.resetFps()
                         updateRepeatingRequest()
+                        Log.i(CaptureTestCommand.LOG_TAG, "ready camera=${camera.id} path=combo spec=${combo.toItsString()}")
                     }
                     override fun onConfigureFailed(session: CameraCaptureSession) {
                         Log.e("CameraEngine", "combo session configure FAILED: ${combo.toItsString()}")
+                        Log.e(CaptureTestCommand.LOG_TAG, "session configure failed camera=${camera.id} path=combo")
                         listener?.onSessionConfigureFailed(combo)
                     }
                 }
@@ -237,6 +264,8 @@ class CameraEngine(private val context: Context, private val backgroundHandler: 
             builder.addTarget(previewSurface)
             otherSurfaces.forEach { builder.addTarget(it) }
             previewRequestBuilder = builder
+            manual3A.attach(builder, cameraManager.getCameraCharacteristics(camera.id))
+            repeatingTargets = listOf(previewSurface) + otherSurfaces
 
             val sessionSurfaces = mutableListOf(previewSurface)
             sessionSurfaces.addAll(otherSurfaces)
@@ -274,11 +303,18 @@ class CameraEngine(private val context: Context, private val backgroundHandler: 
         }
     }
 
-    private val captureCallback = object : CameraCaptureSession.CaptureCallback() {
+    private val captureCallback: CameraCaptureSession.CaptureCallback = object : CameraCaptureSession.CaptureCallback() {
         override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
+            lastAeState = result.get(CaptureResult.CONTROL_AE_STATE)
+            manual3A.onResult(result)
             metadataProcessor.processResult(result)
         }
     }
+
+    /** CONTROL_AE_STATE of the latest preview result (precapture sequence). */
+    @Volatile private var lastAeState: Int? = null
+    /** The preview AE mode was changed for an auto flash precapture: back to ON after the shot. */
+    @Volatile private var restorePreviewAe = false
 
     /** Clockwise device angle (0/90/180/270) from DeviceOrientationTracker; UNKNOWN reads as upright portrait. */
     var deviceOrientationProvider: () -> Int = { JpegOrientation.ORIENTATION_UNKNOWN }
@@ -295,19 +331,108 @@ class CameraEngine(private val context: Context, private val backgroundHandler: 
         return JpegOrientation.fromDeviceOrientation(sensorOrientation, deviceOrientationProvider(), frontFacing)
     }
 
-    fun takePicture(captureSurface: Surface) {
-        val camera = cameraDevice ?: return
-        val session = captureSession ?: return
+    /**
+     * [videoSnapshot]: TEMPLATE_VIDEO_SNAPSHOT instead of TEMPLATE_STILL_CAPTURE.
+     * [withRepeating]: the request also fills the targets of the repeating request.
+     * [options]: flash / manual exposure / capture intent / vendor tag of the request (ShotOptions);
+     * with options.precapture the AE precapture sequence runs on the preview first.
+     * [label]: "tag=.. shot=i/N", in every "CaptureTest" line of this shot.
+     */
+    fun takePicture(
+        captureSurface: Surface,
+        videoSnapshot: Boolean = false,
+        withRepeating: Boolean = false,
+        options: ShotOptions = ShotOptions(),
+        label: String = "tag=ui shot=1/1"
+    ) {
+        if (cameraDevice == null || captureSession == null) {
+            Log.w(CaptureTestCommand.LOG_TAG, "$label skipped: no camera/session")
+            return
+        }
+        if (options.precapture) {
+            runPrecapture(label, options.flashMode == ShotOptions.FlashMode.AUTO) {
+                submitStill(captureSurface, videoSnapshot, withRepeating, options, label)
+            }
+        } else {
+            submitStill(captureSurface, videoSnapshot, withRepeating, options, label)
+        }
+    }
+
+    /**
+     * AE precapture on the preview (AE_PRECAPTURE_TRIGGER START), then [then] once the AE settled
+     * (CONVERGED / FLASH_REQUIRED / LOCKED, after PRECAPTURE was seen) or after 3 s; on the camera thread.
+     */
+    private fun runPrecapture(label: String, autoFlash: Boolean, then: () -> Unit) {
+        val session = captureSession
+        val builder = previewRequestBuilder
+        if (session == null || builder == null) {
+            then()
+            return
+        }
+        try {
+            if (autoFlash) {
+                builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON_AUTO_FLASH)
+                restorePreviewAe = true
+                updateRepeatingRequest()
+            }
+            builder.set(CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER, CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER_START)
+            session.capture(builder.build(), captureCallback, backgroundHandler)
+            builder.set(CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER, CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER_IDLE)
+        } catch (e: Exception) {
+            Log.e(CaptureTestCommand.LOG_TAG, "$label precapture failed: ${e.message}")
+            then()
+            return
+        }
+        val start = SystemClock.uptimeMillis()
+        var seenPrecapture = false
+        val poll = object : Runnable {
+            override fun run() {
+                val state = lastAeState
+                if (state == CaptureResult.CONTROL_AE_STATE_PRECAPTURE) {
+                    seenPrecapture = true
+                }
+                val settled = state == CaptureResult.CONTROL_AE_STATE_CONVERGED ||
+                    state == CaptureResult.CONTROL_AE_STATE_FLASH_REQUIRED ||
+                    state == CaptureResult.CONTROL_AE_STATE_LOCKED
+                val elapsed = SystemClock.uptimeMillis() - start
+                if ((settled && (seenPrecapture || elapsed > PRECAPTURE_MIN_MS)) || elapsed > PRECAPTURE_TIMEOUT_MS) {
+                    Log.i(CaptureTestCommand.LOG_TAG, "$label precapture done ae_state=$state ${elapsed}ms")
+                    then()
+                } else {
+                    backgroundHandler.postDelayed(this, PRECAPTURE_POLL_MS)
+                }
+            }
+        }
+        backgroundHandler.postDelayed(poll, PRECAPTURE_POLL_MS)
+    }
+
+    private fun submitStill(
+        captureSurface: Surface,
+        videoSnapshot: Boolean,
+        withRepeating: Boolean,
+        options: ShotOptions,
+        label: String
+    ) {
+        val camera = cameraDevice
+        val session = captureSession
+        if (camera == null || session == null) {
+            Log.w(CaptureTestCommand.LOG_TAG, "$label skipped: no camera/session")
+            return
+        }
         try {
             val characteristics = cameraManager.getCameraCharacteristics(camera.id)
-            val builder = camera.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE)
+            val template = if (videoSnapshot) CameraDevice.TEMPLATE_VIDEO_SNAPSHOT else CameraDevice.TEMPLATE_STILL_CAPTURE
+            val builder = camera.createCaptureRequest(template)
             builder.addTarget(captureSurface)
-            
+            if (withRepeating) {
+                repeatingTargets.filter { it != captureSurface }.forEach { builder.addTarget(it) }
+            }
+
             // Orientation from the motion sensors (UI is locked to portrait, so display rotation is useless here)
             val jpegOrientation = currentCaptureOrientation()
-            Log.d("CameraEngine", "takePicture: device=${deviceOrientationProvider()} → JPEG_ORIENTATION=$jpegOrientation")
+            Log.d("CameraEngine", "takePicture: device=${deviceOrientationProvider()} → JPEG_ORIENTATION=$jpegOrientation ${options.describe()}")
             builder.set(CaptureRequest.JPEG_ORIENTATION, jpegOrientation)
-            
+
             zoomController.applyZoom(zoomController.getGlobalZoom(), builder)
 
             // Session keys must match the preview request: a still request with different values (e.g. the
@@ -317,25 +442,94 @@ class CameraEngine(private val context: Context, private val backgroundHandler: 
             previewRequestBuilder?.let { preview ->
                 characteristics.availableSessionKeys?.forEach { key -> copyKey(preview, builder, key) }
             }
+            // Touch AF/AE, EV and 3A lock of the preview, then the shot settings (what was asked for) on top.
+            manual3A.applyToStill(builder)
+            applyShotOptions(builder, characteristics, options, label)
 
+            val requested = SystemClock.uptimeMillis()
             session.stopRepeating()
             session.capture(builder.build(), object : CameraCaptureSession.CaptureCallback() {
+                override fun onCaptureStarted(session: CameraCaptureSession, request: CaptureRequest, timestamp: Long, frameNumber: Long) {
+                    Log.i(CaptureTestCommand.LOG_TAG, "$label onCaptureStarted frame=$frameNumber ts=$timestamp")
+                }
                 override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
-                    Log.d("CameraEngine", "takePicture: onCaptureCompleted frame=${result.frameNumber}")
-                    updateRepeatingRequest()
+                    Log.i(CaptureTestCommand.LOG_TAG, "$label onCaptureCompleted frame=${result.frameNumber} " +
+                        "latency=${SystemClock.uptimeMillis() - requested}ms ae_mode=${result.get(CaptureResult.CONTROL_AE_MODE)} " +
+                        "ae_state=${result.get(CaptureResult.CONTROL_AE_STATE)} flash_state=${result.get(CaptureResult.FLASH_STATE)} " +
+                        "intent=${result.get(CaptureResult.CONTROL_CAPTURE_INTENT)} " +
+                        "physical=${result.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID) ?: "-"}")
+                    restartPreview()
                 }
                 override fun onCaptureFailed(session: CameraCaptureSession, request: CaptureRequest, failure: CaptureFailure) {
-                    Log.e("CameraEngine", "takePicture: onCaptureFailed frame=${failure.frameNumber} reason=${failure.reason} " +
+                    Log.e(CaptureTestCommand.LOG_TAG, "$label onCaptureFailed frame=${failure.frameNumber} reason=${failure.reason} " +
                         "imageCaptured=${failure.wasImageCaptured()}")
-                    updateRepeatingRequest()
+                    restartPreview()
                 }
                 override fun onCaptureBufferLost(session: CameraCaptureSession, request: CaptureRequest, target: Surface, frameNumber: Long) {
-                    Log.e("CameraEngine", "takePicture: onCaptureBufferLost frame=$frameNumber")
+                    Log.e(CaptureTestCommand.LOG_TAG, "$label onCaptureBufferLost frame=$frameNumber")
                 }
             }, backgroundHandler)
         } catch (e: Exception) {
             Log.e("CameraEngine", "Failed to take picture", e)
+            Log.e(CaptureTestCommand.LOG_TAG, "$label error ${e.javaClass.simpleName}: ${e.message}")
         }
+    }
+
+    private fun applyShotOptions(
+        builder: CaptureRequest.Builder,
+        characteristics: CameraCharacteristics,
+        options: ShotOptions,
+        label: String
+    ) {
+        if (options.flashMode != ShotOptions.FlashMode.OFF) {
+            if (characteristics.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true) {
+                when (options.flashMode) {
+                    ShotOptions.FlashMode.ALWAYS -> {
+                        builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON_ALWAYS_FLASH)
+                        builder.set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_SINGLE)
+                    }
+                    ShotOptions.FlashMode.SINGLE -> {
+                        builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
+                        builder.set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_SINGLE)
+                    }
+                    ShotOptions.FlashMode.AUTO -> {
+                        builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON_AUTO_FLASH)
+                    }
+                    ShotOptions.FlashMode.OFF -> {}
+                }
+            } else {
+                Log.w(CaptureTestCommand.LOG_TAG, "$label flash requested but the camera has no flash unit")
+            }
+        }
+        if (options.manual || options.controlOff) {
+            builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
+            builder.set(CaptureRequest.SENSOR_EXPOSURE_TIME, options.exposureNs)
+            builder.set(CaptureRequest.SENSOR_SENSITIVITY, options.iso)
+        }
+        if (options.controlOff) {
+            builder.set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_OFF)
+        }
+        options.captureIntent?.let { builder.set(CaptureRequest.CONTROL_CAPTURE_INTENT, it) }
+        val vendorKey = options.vendorKey
+        if (vendorKey != null) {
+            if (characteristics.availableCaptureRequestKeys.none { it.name == vendorKey }) {
+                Log.w(CaptureTestCommand.LOG_TAG, "$label vendor key $vendorKey not listed by the camera, set anyway")
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                builder.set(CaptureRequest.Key(vendorKey, ByteArray::class.java), (options.vendorValue ?: "").toByteArray())
+            } else {
+                Log.w(CaptureTestCommand.LOG_TAG, "$label vendor keys need API 29")
+            }
+        }
+    }
+
+    /** After a still capture: the preview AE mode back to ON if a precapture changed it, then the repeating request. */
+    private fun restartPreview() {
+        if (restorePreviewAe) {
+            restorePreviewAe = false
+            previewRequestBuilder?.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
+        }
+        updateRepeatingRequest()
     }
 
     private fun <T> copyKey(from: CaptureRequest.Builder, to: CaptureRequest.Builder, key: CaptureRequest.Key<T>) {
@@ -364,13 +558,39 @@ class CameraEngine(private val context: Context, private val backgroundHandler: 
         return true
     }
 
+    /**
+     * Touch AF/AE at [point] (normalized in the [bufferSize] stream, see TouchMetering.viewToBuffer);
+     * [lock]: lock AE/AWB/AF once it settled (long-press).
+     */
+    fun touchFocus(point: TouchMetering.Point, bufferSize: Size, lock: Boolean) {
+        val region = zoomController.meteringRegion() ?: return
+        val box = TouchMetering.meteringBox(
+            point, region.left, region.top, region.width(), region.height(), bufferSize.width, bufferSize.height
+        )
+        manual3A.touch(
+            MeteringRectangle(box.left, box.top, box.width, box.height, MeteringRectangle.METERING_WEIGHT_MAX),
+            lockWhenSettled = lock
+        )
+    }
+
     fun setZoom(zoom: Float) {
         val builder = previewRequestBuilder ?: return
         zoomController.applyZoom(zoom, builder)
         updateRepeatingRequest()
     }
 
+    fun hasFlashUnit(cameraId: String? = cameraDevice?.id): Boolean {
+        val id = cameraId ?: return false
+        return try {
+            cameraManager.getCameraCharacteristics(id).get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+        } catch (e: Exception) {
+            false
+        }
+    }
+
     fun closeCamera() {
+        restorePreviewAe = false
+        manual3A.detach()
         lastLegacySession = null
         pendingSessionConfigured = null
         captureSession?.close()

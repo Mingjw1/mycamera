@@ -41,6 +41,19 @@ class ZoomController {
         }
     }
 
+    /**
+     * The zoomed field of view in the 3A-region coordinate system: with CONTROL_ZOOM_RATIO the
+     * regions are relative to the zoomed FOV mapped onto the whole active array; otherwise they are
+     * active-array coordinates and the FOV is the crop region.
+     */
+    fun meteringRegion(): Rect? {
+        val characteristics = activeCharacteristics ?: return null
+        val active = characteristics.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE) ?: return null
+        val full = Rect(0, 0, active.width(), active.height())
+        return if (characteristics.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE) != null) full
+            else calculateCropRect(currentZoom, full)
+    }
+
     private fun calculateCropRect(zoom: Float, activeArray: Rect): Rect {
         val centerX = activeArray.centerX()
         val centerY = activeArray.centerY()

@@ -29,6 +29,17 @@
             android:src="@android:drawable/ic_menu_preferences"
             app:tint="#FFFFFF" />
 
+        <ImageButton
+            android:id="@+id/btn_flash"
+            android:layout_width="56dp"
+            android:layout_height="56dp"
+            android:layout_marginStart="8dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:padding="12dp"
+            android:scaleType="fitCenter"
+            android:src="@drawable/ic_flash_off"
+            android:contentDescription="Flash mode" />
+
         <View
             android:layout_width="0dp"
             android:layout_height="1dp"
@@ -80,6 +91,73 @@
             android:layout_height="match_parent"
             android:layout_gravity="center"
             android:visibility="gone" />
+
+        <!-- Touch-AF ring and 3A lock badge; draws only, touches go to the preview below -->
+        <com.mingjw.camera.FocusOverlayView
+            android:id="@+id/focus_overlay"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent" />
+
+        <!-- Manual 3A: tap preview = touch AF/AE, long-press = touch + lock; EV slider, lock toggle, back to auto -->
+        <LinearLayout
+            android:id="@+id/manual_3a_bar"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_gravity="bottom"
+            android:background="#66000000"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingHorizontal="12dp"
+            android:paddingVertical="4dp">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="EV"
+                android:textColor="#FFFFFF"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+
+            <SeekBar
+                android:id="@+id/ev_seekbar"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:progressTint="#FFCC00"
+                android:thumbTint="#FFCC00" />
+
+            <TextView
+                android:id="@+id/txt_ev_value"
+                android:layout_width="44dp"
+                android:layout_height="wrap_content"
+                android:fontFamily="monospace"
+                android:text="+0.0"
+                android:textColor="#FFCC00"
+                android:textSize="12sp" />
+
+            <TextView
+                android:id="@+id/btn_3a_lock"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:background="?attr/selectableItemBackground"
+                android:padding="8dp"
+                android:text="AE/AF LOCK"
+                android:textColor="#FFFFFF"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/btn_3a_auto"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:background="?attr/selectableItemBackground"
+                android:padding="8dp"
+                android:text="AUTO"
+                android:textColor="#FFFFFF"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+        </LinearLayout>
 
         <!-- HUD: tap txt_resolution_info in the top bar to collapse/expand -->
         <LinearLayout

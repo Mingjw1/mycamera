@@ -18,12 +18,15 @@ import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 import android.util.Size
+import android.view.GestureDetector
+import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.TextureView
 import android.view.View
+import android.view.ViewTreeObserver
 import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.SeekBar
@@ -35,6 +38,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.lifecycle.Lifecycle
 import com.mingjw.camera.core.*
 import com.mingjw.camera.core.combo.ConsumerType
 import com.mingjw.camera.core.combo.FeatureCombo
@@ -44,6 +48,8 @@ import com.mingjw.camera.core.combo.ZoomMapping
 import com.mingjw.camera.core.combo.toSize
 import com.mingjw.camera.algo.AlgorithmAdapter
 import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 enum class CameraMode { PHOTO, VIDEO }
 
@@ -68,6 +74,11 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
     private lateinit var txtHudCombo: TextView
     private lateinit var txtHudFps: TextView
     private lateinit var txtHudStatus: TextView
+    private lateinit var focusOverlay: FocusOverlayView
+    private lateinit var evSeekBar: SeekBar
+    private lateinit var txtEvValue: TextView
+    private lateinit var btn3aLock: TextView
+    private lateinit var btn3aAuto: TextView
 
     // Decoupled Logic Managers
     private lateinit var cameraEngine: CameraEngine
@@ -93,6 +104,12 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
     /** Token of the pending CaptureTest shots on [mainHandler]. */
     private val captureTestToken = Any()
 
+    private lateinit var btnFlash: ImageButton
+    private lateinit var btnSettings: ImageButton
+    private lateinit var btnSwitch: ImageButton
+    private var isFlashEnabled = false
+    private var currentUiRotation = 0f
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
@@ -104,6 +121,7 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
         mediaRepo = MediaRepository(this)
         initViews()
         initEngine()
+        updateFlashUi()
         setupListeners()
         showPreviewView()
         algoAdapter.init()
@@ -137,6 +155,28 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
         txtHudCombo = findViewById(R.id.txt_hud_combo)
         txtHudFps = findViewById(R.id.txt_hud_fps)
         txtHudStatus = findViewById(R.id.txt_hud_status)
+        focusOverlay = findViewById(R.id.focus_overlay)
+        evSeekBar = findViewById(R.id.ev_seekbar)
+        txtEvValue = findViewById(R.id.txt_ev_value)
+        btn3aLock = findViewById(R.id.btn_3a_lock)
+        btn3aAuto = findViewById(R.id.btn_3a_auto)
+        btnFlash = findViewById(R.id.btn_flash)
+        btnSettings = findViewById(R.id.btn_settings)
+        btnSwitch = findViewById(R.id.btn_switch)
+        isFlashEnabled = launchManager.flash
+
+        btnFlash.setOnClickListener {
+            if (!::cameraEngine.isInitialized) return@setOnClickListener
+            val hasFlash = cameraEngine.hasFlashUnit(currentCameraId)
+            if (!hasFlash) {
+                Toast.makeText(this, "Camera $currentCameraId has no flash unit", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            isFlashEnabled = !isFlashEnabled
+            updateFlashUi()
+            Toast.makeText(this, if (isFlashEnabled) "⚡ Flash ON" else "⚡ Flash OFF", Toast.LENGTH_SHORT).show()
+        }
+
         // Placeholder gallery icon is white; the tint is dropped once a real thumbnail is shown.
         imgThumbnail.imageTintList = android.content.res.ColorStateList.valueOf(android.graphics.Color.WHITE)
 
@@ -229,7 +269,10 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
 
         // Physical attitude from the motion sensors; the UI itself stays locked to portrait.
         orientationTracker = DeviceOrientationTracker(this) { deg ->
-            runOnUiThread { txtHudFps.text = txtHudFps.text.toString().replace(Regex("· device \\d+°"), "· device $deg°") }
+            runOnUiThread {
+                txtHudFps.text = txtHudFps.text.toString().replace(Regex("· device \\d+°"), "· device $deg°")
+                updateUiOrientation(deg)
+            }
         }
         cameraEngine.deviceOrientationProvider = { orientationTracker.degrees }
 
@@ -287,6 +330,7 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
                 val iso = result.get(CaptureResult.SENSOR_SENSITIVITY)
                 val shutter = result.get(CaptureResult.SENSOR_EXPOSURE_TIME)
                 val activeId = result.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID) ?: "-"
+                val afState = result.get(CaptureResult.CONTROL_AF_STATE)
                 val combo = launchManager.featureCombo
                 val fpsText = if (fps == null) "--" else String.format(Locale.US, "%.2f", fps)
                 val targetText = combo?.fpsRange?.toString() ?: "--"
@@ -297,6 +341,7 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
                     txtHalMetadata.text = "ISO $iso, Shutter ${shutter?.div(1000000)}ms, ID: $activeId"
                     txtHudFps.text = "target $targetText · measured $fpsText fps · device ${orientationTracker.degrees}°"
                     txtHudFps.setTextColor(if (outOfRange) 0xFFFF3333.toInt() else 0xFFFFFFFF.toInt())
+                    focusOverlay.setAfState(afState)
                 }
             }
         })
@@ -308,12 +353,12 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
         }
 
         // The selector is the only place settings live (the old SettingsActivity wrote prefs nobody read).
-        findViewById<ImageButton>(R.id.btn_settings).setOnClickListener {
+        btnSettings.setOnClickListener {
             startActivity(Intent(this, SelectorActivity::class.java))
             finish()
         }
 
-        findViewById<ImageButton>(R.id.btn_switch).setOnClickListener {
+        btnSwitch.setOnClickListener {
             currentCameraId = try {
                 val cameraManager = getSystemService(Context.CAMERA_SERVICE) as CameraManager
                 val chars = cameraManager.getCameraCharacteristics(currentCameraId)
@@ -330,7 +375,7 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
             closeAndReopen()
         }
 
-        findViewById<ImageButton>(R.id.btn_switch).setOnLongClickListener {
+        btnSwitch.setOnLongClickListener {
             currentCameraId = "4"
             launchManager.clearOverrides()
             closeAndReopen()
@@ -363,6 +408,7 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
         }
 
         setupZoomControls()
+        setupManual3AControls()
     }
 
     /** Once a second while recording: "● mm:ss" in the top bar. */
@@ -427,6 +473,13 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
             Surface.ROTATION_270 -> 270
             else -> 0
         }
+        val chars = try {
+            val cm = getSystemService(Context.CAMERA_SERVICE) as CameraManager
+            cm.getCameraCharacteristics(currentCameraId)
+        } catch (e: Exception) { null }
+        val sensorOrientation = chars?.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
+        val isFrontFacing = chars?.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_FRONT
+
         if (surfaceView.visibility == View.VISIBLE) {
             val cw = previewContainer.width
             val ch = previewContainer.height
@@ -443,7 +496,8 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
         val vw = textureView.width
         val vh = textureView.height
         if (vw == 0 || vh == 0) return
-        val t = PreviewTransform.centerCrop(vw, vh, size.width, size.height, rotation)
+        val t = PreviewTransform.centerCrop(vw, vh, size.width, size.height, rotation, sensorOrientation, isFrontFacing)
+        Log.d("MainActivity", "previewTransform view=${vw}x$vh buffer=$size rot=$rotation sensor=$sensorOrientation → $t")
         val cx = vw / 2f
         val cy = vh / 2f
         val matrix = Matrix().apply {
@@ -451,6 +505,40 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
             postRotate(t.rotation, cx, cy)
         }
         textureView.setTransform(matrix)
+    }
+
+    private fun updateUiOrientation(degrees: Int) {
+        val target = when (degrees) {
+            90 -> 270f
+            180 -> 180f
+            270 -> 90f
+            else -> 0f
+        }
+        var diff = (target - currentUiRotation) % 360f
+        if (diff > 180f) diff -= 360f
+        if (diff < -180f) diff += 360f
+        val dest = currentUiRotation + diff
+        currentUiRotation = (target + 360f) % 360f
+
+        val views = listOfNotNull(
+            btnSettings,
+            btnFlash,
+            txtRecordTime,
+            btnShutter,
+            btnSwitch,
+            imgThumbnail,
+            modePhoto,
+            modeVideo,
+            txtZoomValue,
+            txtZoomMin,
+            txtZoomMax
+        )
+        for (v in views) {
+            v.animate()
+                .rotation(dest)
+                .setDuration(250)
+                .start()
+        }
     }
 
     private fun updateShutterButton(recording: Boolean) {
@@ -492,31 +580,61 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
         closeAndReopen()
     }
 
-    private fun takePicture() {
+    private fun updateFlashUi() {
+        if (!::cameraEngine.isInitialized || !::btnFlash.isInitialized) return
+        val hasFlash = cameraEngine.hasFlashUnit(currentCameraId)
+        runOnUiThread {
+            if (!hasFlash) {
+                btnFlash.alpha = 0.35f
+                btnFlash.setImageResource(R.drawable.ic_flash_off)
+            } else {
+                btnFlash.alpha = 1.0f
+                btnFlash.setImageResource(if (isFlashEnabled) R.drawable.ic_flash_on else R.drawable.ic_flash_off)
+            }
+        }
+    }
+
+    /**
+     * [options]: the settings of the still request; null = the UI flash button only.
+     * [label]: "tag=.. shot=i/N" of the CaptureTest logs.
+     */
+    private fun takePicture(
+        videoSnapshot: Boolean = false,
+        withRepeating: Boolean = false,
+        options: ShotOptions? = null,
+        label: String = "tag=ui shot=1/1"
+    ) {
+        val shot = options ?: ShotOptions(
+            flashMode = if (isFlashEnabled) ShotOptions.FlashMode.ALWAYS else ShotOptions.FlashMode.OFF
+        )
         val combo = launchManager.featureCombo
         if (combo != null) {
             val stillSpec = combo.streams.firstOrNull { it.role == StreamRole.STILL }
             if (stillSpec == null) {
+                Log.w(CaptureTestCommand.LOG_TAG, "$label skipped: the combination has no STILL stream")
                 Toast.makeText(this, "This combination has no STILL stream", Toast.LENGTH_SHORT).show()
                 return
             }
             // Reuse the reader the session was configured with; replacing it would invalidate the session.
             val surface = cameraEngine.streamManager.getRoleSurface(StreamRole.STILL)
             if (surface == null) {
+                Log.w(CaptureTestCommand.LOG_TAG, "$label skipped: STILL reader not configured")
                 Toast.makeText(this, "STILL reader not configured", Toast.LENGTH_SHORT).show()
                 return
             }
             cameraEngine.streamManager.setRoleImageListener(StreamRole.STILL, backgroundHandler!!) { reader ->
-                val image = reader.acquireLatestImage() ?: return@setRoleImageListener
+                val image = reader.acquireNextImage() ?: return@setRoleImageListener
+                Log.i(CaptureTestCommand.LOG_TAG, "still image ${image.width}x${image.height} format=${image.format} ts=${image.timestamp}")
                 val bytes = ImageUtils.imageToByteArray(image)
                 image.close()
                 mediaRepo.saveImage(bytes) { bitmap -> runOnUiThread { showThumbnail(bitmap) } }
             }
-            cameraEngine.takePicture(surface)
+            cameraEngine.takePicture(surface, videoSnapshot, withRepeating, shot, label)
             return
         }
         val captureSurface = cameraEngine.streamManager.setupImageReader(backgroundHandler!!) { reader ->
-            val image = reader.acquireLatestImage() ?: return@setupImageReader
+            val image = reader.acquireNextImage() ?: return@setupImageReader
+            Log.i(CaptureTestCommand.LOG_TAG, "still image ${image.width}x${image.height} format=${image.format} ts=${image.timestamp}")
             val bytes = ImageUtils.imageToByteArray(image)
             image.close()
             
@@ -524,7 +642,7 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
                 runOnUiThread { showThumbnail(bitmap) }
             }
         }
-        cameraEngine.takePicture(captureSurface)
+        cameraEngine.takePicture(captureSurface, videoSnapshot, withRepeating, shot, label)
     }
 
     /** Receives CaptureTestCommand.ACTION broadcasts; registered only while resumed (see onResume/onPause). */
@@ -534,11 +652,26 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
         }
     }
 
+    /**
+     * Zoom from adb (logical multi-camera master switch in HAL tests), on the open session:
+     *   adb shell am broadcast -a com.mingjw.camera.action.ZOOM -p com.mingjw.camera --ef ratio 3.0
+     * Registered only while resumed, like the CAPTURE receiver.
+     */
+    private val zoomTestReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            val ratio = intent.getFloatExtra("ratio", 1.0f)
+            setZoom(ratio)
+            updateZoomSeekBar()
+            Log.i(CaptureTestCommand.LOG_TAG, "zoom requested=$ratio applied=${zoom.getGlobalZoom()}")
+        }
+    }
+
     /** adb-driven capture (see CaptureTestCommand); "CaptureTest" log lines mark each step for the HAL logs. */
     private fun runCaptureTest(cmd: CaptureTestCommand) {
         val tag = CaptureTestCommand.LOG_TAG
         Log.i(tag, "tag=${cmd.tag} start count=${cmd.count} interval=${cmd.intervalMs}ms " +
-            "reconfig_first=${cmd.reconfigFirst} delay=${cmd.delayMs}ms")
+            "reconfig_first=${cmd.reconfigFirst} delay=${cmd.delayMs}ms video_snapshot=${cmd.videoSnapshot} " +
+            "with_repeating=${cmd.withRepeating} ${cmd.shot.describe()}")
         val shoot = {
             val start = SystemClock.uptimeMillis()
             cmd.shotDelaysMs().forEachIndexed { i, delay ->
@@ -546,7 +679,7 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
                 mainHandler.postAtTime({
                     if (cameraEngine.isCaptureReady) {
                         Log.i(tag, "tag=${cmd.tag} shot=${i + 1}/${cmd.count}")
-                        takePicture()
+                        takePicture(cmd.videoSnapshot, cmd.withRepeating, cmd.shot, "tag=${cmd.tag} shot=${i + 1}/${cmd.count}")
                     } else {
                         Log.w(tag, "tag=${cmd.tag} shot=${i + 1}/${cmd.count} skipped: no open camera/session")
                     }
@@ -574,9 +707,106 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
             override fun onStartTrackingTouch(p0: SeekBar?) {}
             override fun onStopTrackingTouch(p0: SeekBar?) {}
         })
-        val pinch = View.OnTouchListener { _, event -> scaleGestureDetector.onTouchEvent(event); true }
-        textureView.setOnTouchListener(pinch)
-        surfaceView.setOnTouchListener(pinch)
+        // Pinch = zoom, tap = touch AF/AE, long-press = touch AF/AE then lock 3A.
+        val previewTouch = View.OnTouchListener { v, event ->
+            scaleGestureDetector.onTouchEvent(event)
+            // The SurfaceView is larger than the container and centred: work in container coordinates.
+            val inContainer = MotionEvent.obtain(event).apply { offsetLocation(v.x, v.y) }
+            previewGestureDetector.onTouchEvent(inContainer)
+            inContainer.recycle()
+            true
+        }
+        textureView.setOnTouchListener(previewTouch)
+        surfaceView.setOnTouchListener(previewTouch)
+    }
+
+    private val previewGestureDetector by lazy {
+        GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
+            override fun onDown(e: MotionEvent): Boolean {
+                evDragStartIndex = cameraEngine.manual3A.evIndex
+                return true
+            }
+            // Vertical drag = exposure compensation: up brighter, down darker; 60% of the preview height spans the range.
+            override fun onScroll(e1: MotionEvent?, e2: MotionEvent, dx: Float, dy: Float): Boolean {
+                if (e1 == null || e2.pointerCount > 1 || scaleGestureDetector.isInProgress) return false
+                val m = cameraEngine.manual3A
+                val span = m.evRange.upper - m.evRange.lower
+                if (span <= 0 || previewContainer.height == 0) return false
+                val drag = e1.y - e2.y
+                if (abs(drag) < abs(e2.x - e1.x)) return false
+                val index = evDragStartIndex + (drag / (previewContainer.height * 0.6f) * span).roundToInt()
+                if (index.coerceIn(m.evRange.lower, m.evRange.upper) != m.evIndex) m.setExposureCompensation(index)
+                showEvScale()
+                return true
+            }
+            override fun onSingleTapUp(e: MotionEvent): Boolean {
+                if (!scaleGestureDetector.isInProgress) touchFocus(e.x, e.y, lock = false)
+                return true
+            }
+            override fun onLongPress(e: MotionEvent) {
+                if (!scaleGestureDetector.isInProgress) touchFocus(e.x, e.y, lock = true)
+            }
+        })
+    }
+
+    /** EV index when the current preview gesture started (drag-to-expose is relative to it). */
+    private var evDragStartIndex = 0
+
+    private fun showEvScale() {
+        val m = cameraEngine.manual3A
+        focusOverlay.showEv(m.evIndex, m.evRange.lower, m.evRange.upper, m.evValue)
+    }
+
+    /** Tap at ([x], [y]) in the preview container → AF/AE metering box on the on-screen stream. */
+    private fun touchFocus(x: Float, y: Float, lock: Boolean) {
+        val size = currentPreviewSize ?: return
+        if (!cameraEngine.isCaptureReady) return
+        val rotation = when (display?.rotation ?: Surface.ROTATION_0) {
+            Surface.ROTATION_90 -> 90
+            Surface.ROTATION_180 -> 180
+            Surface.ROTATION_270 -> 270
+            else -> 0
+        }
+        val chars = try {
+            (getSystemService(Context.CAMERA_SERVICE) as CameraManager).getCameraCharacteristics(currentCameraId)
+        } catch (e: Exception) { return }
+        val point = TouchMetering.viewToBuffer(
+            x, y, previewContainer.width, previewContainer.height, size.width, size.height, rotation,
+            chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90,
+            chars.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_FRONT
+        )
+        Log.d("MainActivity", "touch ($x, $y) → buffer (${point.x}, ${point.y}) lock=$lock")
+        focusOverlay.showAt(x, y)
+        cameraEngine.touchFocus(point, size, lock)
+    }
+
+    private fun setupManual3AControls() {
+        cameraEngine.manual3A.onChanged = { runOnUiThread { syncManual3AUi() } }
+        evSeekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(p0: SeekBar?, progress: Int, fromUser: Boolean) {
+                if (!fromUser) return
+                cameraEngine.manual3A.setExposureCompensation(cameraEngine.manual3A.evRange.lower + progress)
+                showEvScale()
+            }
+            override fun onStartTrackingTouch(p0: SeekBar?) {}
+            override fun onStopTrackingTouch(p0: SeekBar?) {}
+        })
+        btn3aLock.setOnClickListener { cameraEngine.manual3A.setLocked(!cameraEngine.manual3A.locked) }
+        btn3aAuto.setOnClickListener {
+            cameraEngine.manual3A.reset()
+            focusOverlay.clear()
+        }
+        syncManual3AUi()
+    }
+
+    private fun syncManual3AUi() {
+        val m = cameraEngine.manual3A
+        evSeekBar.max = m.evRange.upper - m.evRange.lower
+        evSeekBar.progress = m.evIndex - m.evRange.lower
+        evSeekBar.isEnabled = evSeekBar.max > 0
+        txtEvValue.text = String.format(Locale.US, "%+.1f", m.evValue)
+        btn3aLock.setTextColor(if (m.locked) 0xFFFFCC00.toInt() else 0xFFFFFFFF.toInt())
+        focusOverlay.locked = m.locked
     }
 
     private val scaleGestureDetector by lazy {
@@ -614,8 +844,9 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
             cameraEngine.closeCamera()
         } else {
             cameraEngine.closeCamera()
+            // Not resumed (onNewIntent arrives before onResume): onResume opens it.
             // A TextureView that just became visible is not available yet; its listener opens the camera.
-            if (previewTargetReady()) openCamera()
+            if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && previewTargetReady()) openCamera()
         }
     }
 
@@ -631,15 +862,55 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
     override fun onResume() {
         super.onResume()
         orientationTracker.start()
-        if (previewTargetReady()) openCamera() // else the TextureView listener opens it once available
+        updateUiOrientation(orientationTracker.degrees)
+        if (previewTargetReady()) openCameraAfterNextDraw() // else the TextureView listener opens it once available
         // Exported: the sender is adb (shell uid)
         ContextCompat.registerReceiver(
             this, captureTestReceiver, IntentFilter(CaptureTestCommand.ACTION), ContextCompat.RECEIVER_EXPORTED
         )
+        ContextCompat.registerReceiver(
+            this, zoomTestReceiver, IntentFilter(CaptureTestCommand.ZOOM_ACTION), ContextCompat.RECEIVER_EXPORTED
+        )
+    }
+
+    /** Pending [openCameraAfterNextDraw]; dropped by onPause. */
+    private var pendingDrawOpen: ViewTreeObserver.OnDrawListener? = null
+
+    /**
+     * Warm start: after onStop the TextureView keeps its SurfaceTexture but loses its hardware layer.
+     * The first draw after onResume rebuilds the layer and calls setDefaultBufferSize(view size) on
+     * the SurfaceTexture. A camera opened before that draw sets the stream size first, gets reset to
+     * the view size, and the session streams a different size than the transform expects: stretched
+     * preview. So open once the next frame has been drawn.
+     */
+    private fun openCameraAfterNextDraw() {
+        cancelDrawOpen()
+        val root = window.decorView
+        val listener = object : ViewTreeObserver.OnDrawListener {
+            override fun onDraw() {
+                // Listeners cannot be removed during dispatch; the post also runs after the frame (and the layer) is drawn.
+                root.post {
+                    if (pendingDrawOpen !== this) return@post
+                    cancelDrawOpen()
+                    if (previewTargetReady()) openCamera()
+                }
+            }
+        }
+        pendingDrawOpen = listener
+        root.viewTreeObserver.addOnDrawListener(listener)
+        root.invalidate() // resumed without having been stopped: nothing else may draw
+    }
+
+    private fun cancelDrawOpen() {
+        val listener = pendingDrawOpen ?: return
+        pendingDrawOpen = null
+        window.decorView.viewTreeObserver.removeOnDrawListener(listener)
     }
 
     override fun onPause() {
+        cancelDrawOpen()
         unregisterReceiver(captureTestReceiver)
+        unregisterReceiver(zoomTestReceiver)
         mainHandler.removeCallbacksAndMessages(captureTestToken)
         orientationTracker.stop()
         if (recorderController.isRecording) recorderController.toggleRecording()
@@ -649,12 +920,12 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
     }
 
     override fun onCameraOpened(characteristics: CameraCharacteristics) {
-        runOnUiThread { syncZoomUi() } // engine already read CONTROL_ZOOM_RATIO_RANGE and reset to 1x
+        runOnUiThread { syncZoomUi(); updateFlashUi(); focusOverlay.clear() } // engine already read CONTROL_ZOOM_RATIO_RANGE and reset to 1x
 
         // 0. Intercept for Direct Single Open VTS Session Re-Configuration Stress Testing
         if (launchManager.runVtsStress) {
             Log.d("MainActivity", "onCameraOpened: Entering High-Speed VTS Session Stress Mode!")
-            vtsSessionTester.startVtsStress(characteristics, currentCameraId)
+            vtsSessionTester.startVtsStress(characteristics, currentCameraId, launchManager.vtsFormatOverride)
             return
         }
 
@@ -720,6 +991,12 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
             isPhotoMode = (currentMode == CameraMode.PHOTO),
             mediaRecorderSurface = recorderController.activeSurface
         )
+
+        launchManager.burstCommand?.let { cmd ->
+            mainHandler.postDelayed({
+                if (cameraEngine.isCaptureReady) runCaptureTest(cmd)
+            }, cmd.delayMs)
+        }
     }
 
     /** Camera thread. */
