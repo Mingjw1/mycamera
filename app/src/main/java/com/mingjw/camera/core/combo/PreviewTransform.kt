@@ -15,27 +15,47 @@ import kotlin.math.max
 object PreviewTransform {
     data class Transform(val scaleX: Float, val scaleY: Float, val rotation: Float)
 
-    fun centerCrop(viewWidth: Int, viewHeight: Int, bufferWidth: Int, bufferHeight: Int, displayRotation: Int): Transform {
+    fun centerCrop(
+        viewWidth: Int,
+        viewHeight: Int,
+        bufferWidth: Int,
+        bufferHeight: Int,
+        displayRotation: Int,
+        sensorOrientation: Int = 90,
+        isFrontFacing: Boolean = false
+    ): Transform {
         if (viewWidth <= 0 || viewHeight <= 0 || bufferWidth <= 0 || bufferHeight <= 0) {
             return Transform(1f, 1f, 0f)
         }
         // Natural-orientation content size.
         val contentW = bufferHeight.toFloat()
         val contentH = bufferWidth.toFloat()
-        val rotation = when (displayRotation) {
+        var rotation = when (displayRotation) {
             90 -> -90f
             180 -> 180f
             270 -> 90f
             else -> 0f
         }
+        // Account for sensors mounted at angles other than standard 90° rear (e.g. 270° front sensor)
+        if (sensorOrientation != 90) {
+            val delta = (sensorOrientation - 90 + 360) % 360
+            rotation = (rotation + delta + 360f) % 360f
+            if (rotation > 180f) rotation -= 360f
+        }
+
         // Size the content occupies on screen after rotation.
         val rotatedW = if (displayRotation == 90 || displayRotation == 270) contentH else contentW
         val rotatedH = if (displayRotation == 90 || displayRotation == 270) contentW else contentH
         val cover = max(viewWidth / rotatedW, viewHeight / rotatedH)
-        // Undo the view stretch (view/content) and apply the uniform cover scale.
+
+        var scaleX = cover * contentW / viewWidth
+        val scaleY = cover * contentH / viewHeight
+        if (isFrontFacing) {
+            scaleX = -scaleX
+        }
         return Transform(
-            scaleX = cover * contentW / viewWidth,
-            scaleY = cover * contentH / viewHeight,
+            scaleX = scaleX,
+            scaleY = scaleY,
             rotation = rotation
         )
     }

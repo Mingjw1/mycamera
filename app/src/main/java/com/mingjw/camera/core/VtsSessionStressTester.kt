@@ -10,10 +10,13 @@ import android.view.Surface
 class VtsSessionStressTester(
     private val cameraEngine: CameraEngine,
     private val backgroundHandler: Handler,
-    private val onTestFinished: (passed: Int, total: Int, report: List<String>) -> Unit
+    private val onTestFinished: (passed: Int, total: Int, report: List<String>) -> Unit,
+    var onProgress: ((current: Int, total: Int, currentTag: String, isPass: Boolean) -> Unit)? = null
 ) {
     private var testThread: Thread? = null
     private var isRunning = false
+
+    val isStressRunning: Boolean get() = isRunning
 
     fun startVtsStress(characteristics: CameraCharacteristics, cameraId: String, formatOverride: Int? = null) {
         if (isRunning) return
@@ -47,6 +50,7 @@ class VtsSessionStressTester(
                         ImageFormat.RAW_SENSOR -> "RAW_SENSOR"
                         ImageFormat.YUV_420_888 -> "YUV_420_888"
                         0x36 -> "YCBCR_P010"
+                        ImageFormat.JPEG_R -> "JPEG_R"
                         else -> "UNKNOWN"
                     }
 
@@ -119,11 +123,16 @@ class VtsSessionStressTester(
                                 Log.e("VtsTester", "[vts_res] $resStr")
                                 report.add(resStr)
                             }
+                            onProgress?.invoke(totalCount, totalCount, tag, configuredSignal)
+
+                            if (!isRunning || Thread.currentThread().isInterrupted) break
 
                             // Interval delay to allow HAL queue to settle before slamming next session
                             Thread.sleep(150)
                         }
+                        if (!isRunning || Thread.currentThread().isInterrupted) break
                     }
+                    if (!isRunning || Thread.currentThread().isInterrupted) break
                 }
 
                 Log.d("VtsTester", "=== NATIVE VTS SESSION STRESS TEST COMPLETE FOR CAMERA $cameraId ===")

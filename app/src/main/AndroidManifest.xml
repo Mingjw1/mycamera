@@ -48,6 +48,14 @@
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
             android:label="Physical Multi-Camera Inspector" />
 
+        <receiver
+            android:name=".ComboSweepReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.mingjw.camera.action.DUMP_COMBOS" />
+            </intent-filter>
+        </receiver>
+
     </application>
 
 </manifest>

@@ -1,11 +1,13 @@
 package com.mingjw.camera.core.combo
 
+import android.graphics.ImageFormat
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CameraMetadata
 import android.hardware.camera2.params.DynamicRangeProfiles
 import android.hardware.camera2.params.MandatoryStreamCombination
 import android.media.MediaRecorder
+import android.os.Build
 import android.util.Log
 import android.util.Range
 import android.util.Size
@@ -39,6 +41,33 @@ object ComboCatalog {
         raw += flatten(chars.get(CameraCharacteristics.SCALER_MANDATORY_STREAM_COMBINATIONS), CatalogSource.MANDATORY)
         raw += flatten(chars.get(CameraCharacteristics.SCALER_MANDATORY_TEN_BIT_OUTPUT_STREAM_COMBINATIONS), CatalogSource.TEN_BIT)
         raw += flatten(chars.get(CameraCharacteristics.SCALER_MANDATORY_PREVIEW_STABILIZATION_OUTPUT_STREAM_COMBINATIONS), CatalogSource.PREVIEW_STABILIZATION)
+
+        // Ultra HDR: Android CDD mandates that devices supporting JPEG_R must support
+        // substituting the JPEG stream with JPEG_R in mandatory stream combinations.
+        val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+        val jpegRSizes = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            map?.getOutputSizes(ImageFormat.JPEG_R)?.map { it.toDim() }?.sortedByDescending { it.area }
+        } else null
+
+        if (!jpegRSizes.isNullOrEmpty()) {
+            val ultraHdrCombos = raw.filter { combo ->
+                combo.streams.any { it.format == ImageFormat.JPEG }
+            }.map { combo ->
+                RawCombo(
+                    streams = combo.streams.map { s ->
+                        if (s.format == ImageFormat.JPEG) {
+                            ShapeStream(ImageFormat.JPEG_R, jpegRSizes, is10BitCapable = false)
+                        } else {
+                            s
+                        }
+                    },
+                    hasInput = combo.hasInput,
+                    source = CatalogSource.ULTRA_HDR
+                )
+            }
+            raw += ultraHdrCombos
+        }
+
         val shapes = ComboCatalogMerge.merge(raw)
         Log.d(TAG, "camera $cameraId: ${raw.size} mandatory combos → ${shapes.size} shapes: ${shapes.map { it.signature }}")
 

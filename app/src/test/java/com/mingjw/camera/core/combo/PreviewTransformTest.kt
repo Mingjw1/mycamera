@@ -94,4 +94,12 @@ class PreviewTransformTest {
         assertEquals(1f, t.scaleX, eps)
         assertEquals(1f, t.scaleY, eps)
     }
+
+    @Test
+    fun frontFacingMirrorsScaleXAndCompensatesOrientation() {
+        val t = PreviewTransform.centerCrop(1080, 1920, 1920, 1080, 0, sensorOrientation = 270, isFrontFacing = true)
+        assertEquals(-1f, t.scaleX, eps)
+        assertEquals(1f, t.scaleY, eps)
+        assertEquals(180f, t.rotation, eps)
+    }
 }

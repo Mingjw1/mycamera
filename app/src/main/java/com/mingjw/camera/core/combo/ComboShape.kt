@@ -2,7 +2,7 @@ package com.mingjw.camera.core.combo
 
 import android.graphics.ImageFormat
 
-enum class CatalogSource { MANDATORY, TEN_BIT, PREVIEW_STABILIZATION }
+enum class CatalogSource { MANDATORY, TEN_BIT, PREVIEW_STABILIZATION, ULTRA_HDR }
 
 /** One position inside a combination shape: format plus every size the HAL listed for it. */
 data class ShapeStream(val format: Int, val sizes: List<Dim>, val is10BitCapable: Boolean)
@@ -10,6 +10,7 @@ data class ShapeStream(val format: Int, val sizes: List<Dim>, val is10BitCapable
 data class ComboShape(val signature: String, val streams: List<ShapeStream>, val sources: Set<CatalogSource>) {
     fun label(): String {
         val tags = buildList {
+            if (CatalogSource.ULTRA_HDR in sources) add("[Ultra HDR]")
             if (CatalogSource.TEN_BIT in sources) add("[10-bit]")
             if (CatalogSource.PREVIEW_STABILIZATION in sources) add("[EIS]")
         }

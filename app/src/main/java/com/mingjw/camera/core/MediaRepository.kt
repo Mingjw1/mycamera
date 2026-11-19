@@ -35,6 +35,9 @@ class MediaRepository(private val context: Context) {
         }
 
         val uri = context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+        if (uri == null) {
+            Log.e(CaptureTestCommand.LOG_TAG, "image save failed: no MediaStore entry for $filename")
+        }
         uri?.let {
             try {
                 context.contentResolver.openOutputStream(it)?.use { os ->
@@ -46,10 +49,12 @@ class MediaRepository(private val context: Context) {
                     context.contentResolver.update(it, values, null, null)
                 }
                 Log.d("MediaRepository", "Image saved: $filename (${bytes.size} bytes)")
+                Log.i(CaptureTestCommand.LOG_TAG, "image saved $filename bytes=${bytes.size} uri=$it")
 
                 callback(decodeThumbnail(bytes))
             } catch (e: Exception) {
                 Log.e("MediaRepository", "Image save failed", e)
+                Log.e(CaptureTestCommand.LOG_TAG, "image save failed $filename: ${e.message}")
             }
         }
     }
@@ -66,19 +71,27 @@ class MediaRepository(private val context: Context) {
             inSampleSize = ThumbnailPolicy.sampleSizeFor(bounds.outWidth, bounds.outHeight, THUMBNAIL_MAX_SIDE)
         }
         val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
-        val rotation = try {
-            when (ExifInterface(ByteArrayInputStream(bytes)).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
-                ExifInterface.ORIENTATION_ROTATE_90 -> 90f
-                ExifInterface.ORIENTATION_ROTATE_180 -> 180f
-                ExifInterface.ORIENTATION_ROTATE_270 -> 270f
-                else -> 0f
+        val exif = try { ExifInterface(ByteArrayInputStream(bytes)) } catch (e: Exception) { null }
+        val orientation = exif?.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+            ?: ExifInterface.ORIENTATION_NORMAL
+        val matrix = Matrix()
+        when (orientation) {
+            ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
+            ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
+            ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
+            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.postScale(-1f, 1f)
+            ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.postScale(1f, -1f)
+            ExifInterface.ORIENTATION_TRANSPOSE -> {
+                matrix.postRotate(90f)
+                matrix.postScale(-1f, 1f)
             }
-        } catch (e: Exception) {
-            0f
+            ExifInterface.ORIENTATION_TRANSVERSE -> {
+                matrix.postRotate(270f)
+                matrix.postScale(-1f, 1f)
+            }
         }
-        if (rotation == 0f) return bitmap
-        val m = Matrix().apply { postRotate(rotation) }
-        return Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, m, true)
+        if (matrix.isIdentity) return bitmap
+        return Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
     }
 
     private companion object { const val THUMBNAIL_MAX_SIDE = 512 }

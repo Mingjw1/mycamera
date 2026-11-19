@@ -58,5 +58,20 @@ class ComboCatalogMergeTest {
         val shape = ComboShape("priv+priv", emptyList(), setOf(CatalogSource.TEN_BIT, CatalogSource.PREVIEW_STABILIZATION))
         assertEquals("priv+priv  [10-bit] [EIS]", shape.label())
         assertEquals("priv", ComboShape("priv", emptyList(), setOf(CatalogSource.MANDATORY)).label())
+        val ultraShape = ComboShape("priv+jpeg_r", emptyList(), setOf(CatalogSource.ULTRA_HDR))
+        assertEquals("priv+jpeg_r  [Ultra HDR]", ultraShape.label())
+    }
+
+    @Test
+    fun mergesJpegAndJpegRIntoSeparateShapes() {
+        val raw = listOf(
+            RawCombo(listOf(s(ImageFormat.PRIVATE, fhd), s(ImageFormat.JPEG, jpegMax)), false, CatalogSource.MANDATORY),
+            RawCombo(listOf(s(ImageFormat.PRIVATE, fhd), s(ImageFormat.JPEG_R, jpegMax)), false, CatalogSource.ULTRA_HDR)
+        )
+        val shapes = ComboCatalogMerge.merge(raw)
+        assertEquals(listOf("priv+jpeg", "priv+jpeg_r"), shapes.map { it.signature })
+        assertEquals(setOf(CatalogSource.MANDATORY), shapes[0].sources)
+        assertEquals(setOf(CatalogSource.ULTRA_HDR), shapes[1].sources)
+        assertEquals("priv+jpeg_r  [Ultra HDR]", shapes[1].label())
     }
 }

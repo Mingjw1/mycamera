@@ -25,9 +25,11 @@ object Camera2ApiNames {
 
     fun imageFormat(format: Int): String = when (format) {
         ImageFormat.JPEG -> "JPEG"
+        ImageFormat.JPEG_R -> "JPEG_R"
         ImageFormat.YUV_420_888 -> "YUV_420_888"
         ImageFormat.PRIVATE -> "PRIVATE"
         ImageFormat.RAW_SENSOR -> "RAW_SENSOR"
+        0x36 -> "YCBCR_P010"
         else -> "0x${Integer.toHexString(format)}"
     }
 

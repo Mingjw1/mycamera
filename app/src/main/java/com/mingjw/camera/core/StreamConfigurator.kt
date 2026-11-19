@@ -28,18 +28,20 @@ class StreamConfigurator(
         mediaRecorderSurface: Surface?
     ): Boolean {
         // Handle Single Stream Bypass modes:
-        // 5: RAW_SENSOR, 6: YUV_420_888, 7: YCBCR_P010 (10-bit YUV)
-        if (overrideStreamCombo == 5 || overrideStreamCombo == 6 || overrideStreamCombo == 7) {
+        // 5: RAW_SENSOR, 6: YUV_420_888, 7: YCBCR_P010 (10-bit YUV), 8: JPEG_R (Ultra HDR)
+        if (overrideStreamCombo == 5 || overrideStreamCombo == 6 || overrideStreamCombo == 7 || overrideStreamCombo == 8) {
             val format = when (overrideStreamCombo) {
                 5 -> ImageFormat.RAW_SENSOR
                 6 -> ImageFormat.YUV_420_888
                 7 -> 0x36 // ImageFormat.YCBCR_P010
+                8 -> ImageFormat.JPEG_R
                 else -> ImageFormat.YUV_420_888
             }
             val formatName = when (overrideStreamCombo) {
                 5 -> "RAW_SENSOR (RAW16)"
                 6 -> "YUV_420_888"
                 7 -> "YCBCR_P010 (10-bit)"
+                8 -> "JPEG_R (Ultra HDR)"
                 else -> "YUV"
             }
             Log.d("StreamConfigurator", "Configuring SINGLE stream bypass no-preview, format = $format ($formatName)")

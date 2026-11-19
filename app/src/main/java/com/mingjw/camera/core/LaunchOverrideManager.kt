@@ -25,6 +25,12 @@ class LaunchOverrideManager {
         private set
     var runVtsStress: Boolean = false
         private set
+    var vtsFormatOverride: Int? = null
+        private set
+    var burstCommand: CaptureTestCommand? = null
+        private set
+    var flash: Boolean = false
+        private set
 
     /** Non-null only when the intent carried a parsable `combo_spec`; selects the feature-combination path. */
     var featureCombo: FeatureCombo? = null
@@ -49,6 +55,8 @@ class LaunchOverrideManager {
             streamCombo = intent.getIntExtra("stream_combo", 0)
             syncSwitch = intent.getBooleanExtra("sync_switch", false)
             runVtsStress = intent.getBooleanExtra("run_vts_stress", false)
+            val fmt = intent.getIntExtra("vts_format", -1)
+            vtsFormatOverride = if (fmt > 0) fmt else null
 
             Log.d("LaunchOverrideManager", "readFromIntent: parsed pSize=${pWidth}x${pHeight}, cSize=${cWidth}x${cHeight}, eis=$eisMode, hdr=$hdrProfile, combo=$streamCombo, sync=$syncSwitch, vts=$runVtsStress")
 
@@ -59,6 +67,23 @@ class LaunchOverrideManager {
             val vW = intent.getIntExtra("video_width", -1)
             val vH = intent.getIntExtra("video_height", -1)
             videoSize = if (vW > 0 && vH > 0) Dim(vW, vH) else null
+            flash = intent.getBooleanExtra("flash", false)
+
+            val burstCount = intent.getIntExtra("burst_count", -1)
+            burstCommand = if (burstCount > 0) {
+                CaptureTestCommand(
+                    count = burstCount,
+                    intervalMs = intent.getIntExtra("burst_interval_ms", 0).coerceAtLeast(0).toLong(),
+                    delayMs = intent.getIntExtra("burst_delay_ms", 600).coerceAtLeast(0).toLong(),
+                    videoSnapshot = intent.getBooleanExtra("burst_video_snapshot", false),
+                    withRepeating = intent.getBooleanExtra("burst_with_repeating", false),
+                    shot = ShotOptions(
+                        flashMode = if (intent.getBooleanExtra("burst_flash", flash)) ShotOptions.FlashMode.ALWAYS
+                            else ShotOptions.FlashMode.OFF
+                    ),
+                    tag = "AppBurst"
+                )
+            } else null
         }
     }
 
