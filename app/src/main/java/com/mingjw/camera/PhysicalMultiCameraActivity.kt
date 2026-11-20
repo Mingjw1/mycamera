@@ -230,10 +230,7 @@ class PhysicalMultiCameraActivity : AppCompatActivity() {
             Surface.ROTATION_270 -> 270
             else -> 0
         }
-        val chars = try { cameraManager.getCameraCharacteristics(currentLogicalId) } catch (e: Exception) { null }
-        val sensorOrientation = chars?.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
-        val isFront = chars?.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_FRONT
-        val transform = PreviewTransform.centerCrop(viewWidth, viewHeight, previewSize.width, previewSize.height, rotation, sensorOrientation, isFront)
+        val transform = PreviewTransform.centerCrop(viewWidth, viewHeight, previewSize.width, previewSize.height, rotation)
         val matrix = Matrix().apply {
             setScale(transform.scaleX, transform.scaleY, viewWidth / 2f, viewHeight / 2f)
             postRotate(transform.rotation, viewWidth / 2f, viewHeight / 2f)

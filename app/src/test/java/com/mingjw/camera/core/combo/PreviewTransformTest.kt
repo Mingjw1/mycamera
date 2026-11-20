@@ -96,10 +96,11 @@ class PreviewTransformTest {
     }
 
     @Test
-    fun frontFacingMirrorsScaleXAndCompensatesOrientation() {
-        val t = PreviewTransform.centerCrop(1080, 1920, 1920, 1080, 0, sensorOrientation = 270, isFrontFacing = true)
-        assertEquals(-1f, t.scaleX, eps)
+    fun frontCameraNeedsNoExtraRotationOrMirror() {
+        // The camera's SurfaceTexture transform already rotates (sensor 270) and mirrors the front buffer.
+        val t = PreviewTransform.centerCrop(1080, 1920, 1920, 1080, 0)
+        assertEquals(1f, t.scaleX, eps)
         assertEquals(1f, t.scaleY, eps)
-        assertEquals(180f, t.rotation, eps)
+        assertEquals(0f, t.rotation, eps)
     }
 }

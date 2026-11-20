@@ -473,12 +473,6 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
             Surface.ROTATION_270 -> 270
             else -> 0
         }
-        val chars = try {
-            val cm = getSystemService(Context.CAMERA_SERVICE) as CameraManager
-            cm.getCameraCharacteristics(currentCameraId)
-        } catch (e: Exception) { null }
-        val sensorOrientation = chars?.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
-        val isFrontFacing = chars?.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_FRONT
 
         if (surfaceView.visibility == View.VISIBLE) {
             val cw = previewContainer.width
@@ -496,8 +490,8 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
         val vw = textureView.width
         val vh = textureView.height
         if (vw == 0 || vh == 0) return
-        val t = PreviewTransform.centerCrop(vw, vh, size.width, size.height, rotation, sensorOrientation, isFrontFacing)
-        Log.d("MainActivity", "previewTransform view=${vw}x$vh buffer=$size rot=$rotation sensor=$sensorOrientation → $t")
+        val t = PreviewTransform.centerCrop(vw, vh, size.width, size.height, rotation)
+        Log.d("MainActivity", "previewTransform view=${vw}x$vh buffer=$size rot=$rotation → $t")
         val cx = vw / 2f
         val cy = vh / 2f
         val matrix = Matrix().apply {
