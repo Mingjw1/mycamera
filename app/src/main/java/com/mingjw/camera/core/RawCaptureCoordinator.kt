@@ -1,0 +1,49 @@
+package com.mingjw.camera.core
+
+/**
+ * Pairs the RAW image and its still capture result, which Camera2 may deliver in either order.
+ */
+class RawCaptureCoordinator<I, R>(
+    private val onComplete: (image: I, result: R) -> Unit,
+    private val onDiscardImage: (I) -> Unit = {}
+) {
+    private var image: I? = null
+    private var result: R? = null
+    private var active = true
+
+    val isPending: Boolean
+        get() = active
+
+    fun submitImage(value: I) {
+        if (!active || image != null) {
+            onDiscardImage(value)
+            return
+        }
+        image = value
+        completeIfReady()
+    }
+
+    fun submitResult(value: R) {
+        if (!active || result != null) {
+            return
+        }
+        result = value
+        completeIfReady()
+    }
+
+    fun cancel() {
+        image?.let(onDiscardImage)
+        image = null
+        result = null
+        active = false
+    }
+
+    private fun completeIfReady() {
+        val completedImage = image ?: return
+        val completedResult = result ?: return
+        image = null
+        result = null
+        active = false
+        onComplete(completedImage, completedResult)
+    }
+}
