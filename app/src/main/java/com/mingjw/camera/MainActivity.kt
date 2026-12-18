@@ -80,10 +80,6 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
     private lateinit var txtHudFps: TextView
     private lateinit var txtHudStatus: TextView
     private lateinit var focusOverlay: FocusOverlayView
-    private lateinit var evSeekBar: SeekBar
-    private lateinit var txtEvValue: TextView
-    private lateinit var btn3aLock: TextView
-    private lateinit var btn3aAuto: TextView
 
     // Decoupled Logic Managers
     private lateinit var cameraEngine: CameraEngine
@@ -167,10 +163,6 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
         txtHudFps = findViewById(R.id.txt_hud_fps)
         txtHudStatus = findViewById(R.id.txt_hud_status)
         focusOverlay = findViewById(R.id.focus_overlay)
-        evSeekBar = findViewById(R.id.ev_seekbar)
-        txtEvValue = findViewById(R.id.txt_ev_value)
-        btn3aLock = findViewById(R.id.btn_3a_lock)
-        btn3aAuto = findViewById(R.id.btn_3a_auto)
         btnFlash = findViewById(R.id.btn_flash)
         btnSettings = findViewById(R.id.btn_settings)
         btnSwitch = findViewById(R.id.btn_switch)
@@ -422,7 +414,9 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
         }
 
         setupZoomControls()
-        setupManual3AControls()
+        cameraEngine.manual3A.onChanged = {
+            runOnUiThread { focusOverlay.locked = cameraEngine.manual3A.locked }
+        }
     }
 
     /** Once a second while recording: "● mm:ss" in the top bar. */
@@ -968,8 +962,15 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
                 showEvScale()
                 return true
             }
-            override fun onSingleTapUp(e: MotionEvent): Boolean {
+            override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
                 if (!scaleGestureDetector.isInProgress) touchFocus(e.x, e.y, lock = false)
+                return true
+            }
+            override fun onDoubleTap(e: MotionEvent): Boolean {
+                if (!scaleGestureDetector.isInProgress) {
+                    cameraEngine.manual3A.reset()
+                    focusOverlay.clear()
+                }
                 return true
             }
             override fun onLongPress(e: MotionEvent) {
@@ -1007,35 +1008,6 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
         Log.d("MainActivity", "touch ($x, $y) → buffer (${point.x}, ${point.y}) lock=$lock")
         focusOverlay.showAt(x, y)
         cameraEngine.touchFocus(point, size, lock)
-    }
-
-    private fun setupManual3AControls() {
-        cameraEngine.manual3A.onChanged = { runOnUiThread { syncManual3AUi() } }
-        evSeekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(p0: SeekBar?, progress: Int, fromUser: Boolean) {
-                if (!fromUser) return
-                cameraEngine.manual3A.setExposureCompensation(cameraEngine.manual3A.evRange.lower + progress)
-                showEvScale()
-            }
-            override fun onStartTrackingTouch(p0: SeekBar?) {}
-            override fun onStopTrackingTouch(p0: SeekBar?) {}
-        })
-        btn3aLock.setOnClickListener { cameraEngine.manual3A.setLocked(!cameraEngine.manual3A.locked) }
-        btn3aAuto.setOnClickListener {
-            cameraEngine.manual3A.reset()
-            focusOverlay.clear()
-        }
-        syncManual3AUi()
-    }
-
-    private fun syncManual3AUi() {
-        val m = cameraEngine.manual3A
-        evSeekBar.max = m.evRange.upper - m.evRange.lower
-        evSeekBar.progress = m.evIndex - m.evRange.lower
-        evSeekBar.isEnabled = evSeekBar.max > 0
-        txtEvValue.text = String.format(Locale.US, "%+.1f", m.evValue)
-        btn3aLock.setTextColor(if (m.locked) 0xFFFFCC00.toInt() else 0xFFFFFFFF.toInt())
-        focusOverlay.locked = m.locked
     }
 
     private val scaleGestureDetector by lazy {
