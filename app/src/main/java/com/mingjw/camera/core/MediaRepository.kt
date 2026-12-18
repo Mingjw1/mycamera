@@ -5,7 +5,11 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.TotalCaptureResult
 import android.media.ExifInterface
+import android.media.Image
+import android.hardware.camera2.DngCreator
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
@@ -14,6 +18,12 @@ import android.provider.MediaStore
 import android.util.Log
 import java.io.ByteArrayInputStream
 import java.io.File
+
+internal object RawMediaSpec {
+    const val MIME_TYPE = "image/x-adobe-dng"
+
+    fun fileName(timestamp: Long): String = "RAW_${timestamp}.dng"
+}
 
 /**
  * Handles saving photos and videos to the system gallery.
@@ -31,6 +41,52 @@ class MediaRepository(private val context: Context) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DCIM + "/MyCamera")
                 put(MediaStore.MediaColumns.IS_PENDING, 1)
+            }
+
+            /**
+             * Saves a RAW_SENSOR image as a portable DNG using the matching capture result.
+             */
+            fun saveDng(
+                image: Image,
+                characteristics: CameraCharacteristics,
+                result: TotalCaptureResult,
+                callback: (Boolean) -> Unit
+            ) {
+                val filename = RawMediaSpec.fileName(System.currentTimeMillis())
+                val values = ContentValues().apply {
+                    put(MediaStore.MediaColumns.DISPLAY_NAME, filename)
+                    put(MediaStore.MediaColumns.MIME_TYPE, RawMediaSpec.MIME_TYPE)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DCIM + "/MyCamera")
+                        put(MediaStore.MediaColumns.IS_PENDING, 1)
+                    }
+                }
+
+                var uri: Uri? = null
+                var saved = false
+                try {
+                    uri = context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                        ?: throw IllegalStateException("no MediaStore entry for $filename")
+                    context.contentResolver.openOutputStream(uri)?.use { output ->
+                        DngCreator(characteristics, result).use { creator ->
+                            creator.writeImage(output, image)
+                        }
+                    } ?: throw IllegalStateException("cannot open output stream for $uri")
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        values.clear()
+                        values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+                        context.contentResolver.update(uri, values, null, null)
+                    }
+                    saved = true
+                    Log.i(CaptureTestCommand.LOG_TAG, "raw image saved $filename uri=$uri")
+                } catch (e: Exception) {
+                    Log.e("MediaRepository", "RAW save failed", e)
+                    Log.e(CaptureTestCommand.LOG_TAG, "raw image save failed $filename: ${e.message}")
+                    uri?.let { context.contentResolver.delete(it, null, null) }
+                } finally {
+                    image.close()
+                    callback(saved)
+                }
             }
         }
 

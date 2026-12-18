@@ -21,6 +21,8 @@ import com.mingjw.camera.core.combo.JpegOrientation
 import com.mingjw.camera.core.combo.OutputConfigFactory
 import com.mingjw.camera.core.combo.StreamRole
 import com.mingjw.camera.core.combo.StreamSpec
+import com.mingjw.camera.core.stress.FlushStressCommand
+import com.mingjw.camera.core.stress.FlushStressRunner
 
 class CameraEngine(private val context: Context, private val backgroundHandler: Handler) {
 
@@ -36,6 +38,8 @@ class CameraEngine(private val context: Context, private val backgroundHandler: 
     private var previewRequestBuilder: CaptureRequest.Builder? = null
     /** Targets of [previewRequestBuilder], for still requests that also fill them (CaptureTestCommand.withRepeating). */
     private var repeatingTargets: List<Surface> = emptyList()
+    private val flushStressLock = Any()
+    @Volatile private var flushStressRunner: FlushStressRunner? = null
     
     private var selectedEisMode = CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF
     private var selectedHdrProfile = 1L // DynamicRangeProfiles.STANDARD
@@ -89,11 +93,13 @@ class CameraEngine(private val context: Context, private val backgroundHandler: 
                 }
                 override fun onDisconnected(camera: CameraDevice) {
                     Log.w(CaptureTestCommand.LOG_TAG, "camera $cameraId disconnected")
+                    stopFlushStress("camera_error=disconnected")
                     closeCamera()
                     listener?.onCameraClosed()
                 }
                 override fun onError(camera: CameraDevice, error: Int) {
                     Log.e(CaptureTestCommand.LOG_TAG, "camera $cameraId error=$error")
+                    stopFlushStress("camera_error=$error")
                     closeCamera()
                     listener?.onError(error)
                 }
@@ -119,23 +125,26 @@ class CameraEngine(private val context: Context, private val backgroundHandler: 
         previewSurface: Surface,
         otherSurfaces: List<Surface> = emptyList(),
         isVideo: Boolean = false,
-        hdrSurfaces: Set<Surface> = emptySet()
+        hdrSurfaces: Set<Surface> = emptySet(),
+        stillSurfaces: Set<Surface> = emptySet()
     ) {
         val camera = cameraDevice ?: return
-        lastLegacySession = { startPreview(previewSurface, otherSurfaces, isVideo, hdrSurfaces) }
+        lastLegacySession = { startPreview(previewSurface, otherSurfaces, isVideo, hdrSurfaces, stillSurfaces) }
         try {
             val template = if (isVideo) CameraDevice.TEMPLATE_RECORD else CameraDevice.TEMPLATE_PREVIEW
             val builder = camera.createCaptureRequest(template)
             builder.addTarget(previewSurface)
             
-            // Only add other surfaces to repeating request if we are in video mode (e.g., recording surface)
+            // Only recording/preview surfaces belong to the repeating request. A JPEG reader is a
+            // still target: leaving it out avoids back-pressure and keeps the recorder running.
+            val repeatingSurfaces = if (isVideo) otherSurfaces.filterNot { it in stillSurfaces } else emptyList()
             if (isVideo) {
-                otherSurfaces.forEach { builder.addTarget(it) }
+                repeatingSurfaces.forEach { builder.addTarget(it) }
             }
             
             previewRequestBuilder = builder
             manual3A.attach(builder, cameraManager.getCameraCharacteristics(camera.id))
-            repeatingTargets = if (isVideo) listOf(previewSurface) + otherSurfaces else listOf(previewSurface)
+            repeatingTargets = listOf(previewSurface) + repeatingSurfaces
 
             // 1. Apply Video/Preview Stabilization (EIS)
             builder.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, selectedEisMode)
@@ -303,6 +312,58 @@ class CameraEngine(private val context: Context, private val backgroundHandler: 
         }
     }
 
+    /** Starts a flush stress run against the currently configured preview session. */
+    fun startFlushStress(cmd: FlushStressCommand, stillSurface: Surface?): Boolean {
+        val camera = cameraDevice ?: return false
+        val session = captureSession ?: return false
+        val builder = previewRequestBuilder ?: return false
+        val targets = repeatingTargets
+        if (targets.isEmpty()) return false
+
+        val characteristics = try {
+            cameraManager.getCameraCharacteristics(camera.id)
+        } catch (e: Exception) {
+            Log.e(FlushStressCommand.LOG_TAG, "tag=${cmd.tag} failed to read camera characteristics", e)
+            return false
+        }
+
+        lateinit var runner: FlushStressRunner
+        synchronized(flushStressLock) {
+            if (flushStressRunner != null ||
+                cameraDevice !== camera ||
+                captureSession !== session ||
+                previewRequestBuilder !== builder
+            ) {
+                return false
+            }
+            runner = FlushStressRunner(
+                cmd = cmd,
+                handler = backgroundHandler,
+                camera = camera,
+                session = session,
+                characteristics = characteristics,
+                previewBuilder = builder,
+                repeatingTargets = targets,
+                stillSurface = stillSurface,
+                repeatCallback = captureCallback,
+                onFinished = {
+                    synchronized(flushStressLock) {
+                        if (flushStressRunner === runner) flushStressRunner = null
+                    }
+                }
+            )
+            flushStressRunner = runner
+        }
+        runner.start()
+        return true
+    }
+
+    /** Stops an active flush stress run; safe to call from the UI or camera callback thread. */
+    fun stopFlushStress(reason: String) {
+        val runner = synchronized(flushStressLock) { flushStressRunner }
+        runner?.stop(reason)
+    }
+
     private val captureCallback: CameraCaptureSession.CaptureCallback = object : CameraCaptureSession.CaptureCallback() {
         override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
             lastAeState = result.get(CaptureResult.CONTROL_AE_STATE)
@@ -343,18 +404,37 @@ class CameraEngine(private val context: Context, private val backgroundHandler: 
         videoSnapshot: Boolean = false,
         withRepeating: Boolean = false,
         options: ShotOptions = ShotOptions(),
-        label: String = "tag=ui shot=1/1"
+        label: String = "tag=ui shot=1/1",
+        onStillCaptureCompleted: ((TotalCaptureResult) -> Unit)? = null,
+        onStillCaptureFailed: (() -> Unit)? = null
     ) {
         if (cameraDevice == null || captureSession == null) {
             Log.w(CaptureTestCommand.LOG_TAG, "$label skipped: no camera/session")
+            onStillCaptureFailed?.invoke()
             return
         }
         if (options.precapture) {
             runPrecapture(label, options.flashMode == ShotOptions.FlashMode.AUTO) {
-                submitStill(captureSurface, videoSnapshot, withRepeating, options, label)
+                submitStill(
+                    captureSurface,
+                    videoSnapshot,
+                    withRepeating,
+                    options,
+                    label,
+                    onStillCaptureCompleted,
+                    onStillCaptureFailed
+                )
             }
         } else {
-            submitStill(captureSurface, videoSnapshot, withRepeating, options, label)
+            submitStill(
+                captureSurface,
+                videoSnapshot,
+                withRepeating,
+                options,
+                label,
+                onStillCaptureCompleted,
+                onStillCaptureFailed
+            )
         }
     }
 
@@ -411,7 +491,9 @@ class CameraEngine(private val context: Context, private val backgroundHandler: 
         videoSnapshot: Boolean,
         withRepeating: Boolean,
         options: ShotOptions,
-        label: String
+        label: String,
+        onStillCaptureCompleted: ((TotalCaptureResult) -> Unit)?,
+        onStillCaptureFailed: (() -> Unit)?
     ) {
         val camera = cameraDevice
         val session = captureSession
@@ -447,7 +529,9 @@ class CameraEngine(private val context: Context, private val backgroundHandler: 
             applyShotOptions(builder, characteristics, options, label)
 
             val requested = SystemClock.uptimeMillis()
-            session.stopRepeating()
+            // A video snapshot is interleaved with the recording repeating request. Stopping it
+            // would briefly pause the video; a still capture can coexist with the repeating request.
+            if (!videoSnapshot) session.stopRepeating()
             session.capture(builder.build(), object : CameraCaptureSession.CaptureCallback() {
                 override fun onCaptureStarted(session: CameraCaptureSession, request: CaptureRequest, timestamp: Long, frameNumber: Long) {
                     Log.i(CaptureTestCommand.LOG_TAG, "$label onCaptureStarted frame=$frameNumber ts=$timestamp")
@@ -458,20 +542,24 @@ class CameraEngine(private val context: Context, private val backgroundHandler: 
                         "ae_state=${result.get(CaptureResult.CONTROL_AE_STATE)} flash_state=${result.get(CaptureResult.FLASH_STATE)} " +
                         "intent=${result.get(CaptureResult.CONTROL_CAPTURE_INTENT)} " +
                         "physical=${result.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID) ?: "-"}")
+                    onStillCaptureCompleted?.invoke(result)
                     restartPreview()
                 }
                 override fun onCaptureFailed(session: CameraCaptureSession, request: CaptureRequest, failure: CaptureFailure) {
                     Log.e(CaptureTestCommand.LOG_TAG, "$label onCaptureFailed frame=${failure.frameNumber} reason=${failure.reason} " +
                         "imageCaptured=${failure.wasImageCaptured()}")
+                    onStillCaptureFailed?.invoke()
                     restartPreview()
                 }
                 override fun onCaptureBufferLost(session: CameraCaptureSession, request: CaptureRequest, target: Surface, frameNumber: Long) {
                     Log.e(CaptureTestCommand.LOG_TAG, "$label onCaptureBufferLost frame=$frameNumber")
+                    onStillCaptureFailed?.invoke()
                 }
             }, backgroundHandler)
         } catch (e: Exception) {
             Log.e("CameraEngine", "Failed to take picture", e)
             Log.e(CaptureTestCommand.LOG_TAG, "$label error ${e.javaClass.simpleName}: ${e.message}")
+            onStillCaptureFailed?.invoke()
         }
     }
 
@@ -589,6 +677,7 @@ class CameraEngine(private val context: Context, private val backgroundHandler: 
     }
 
     fun closeCamera() {
+        stopFlushStress("camera closed")
         restorePreviewAe = false
         manual3A.detach()
         lastLegacySession = null
