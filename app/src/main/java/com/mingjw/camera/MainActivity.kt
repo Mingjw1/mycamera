@@ -87,6 +87,7 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
     private lateinit var recorderController: VideoRecorderController
     private lateinit var streamConfigurator: StreamConfigurator
     private val launchManager = LaunchOverrideManager()
+    private val selectionPrefs by lazy { SelectionPrefs(this) }
     private val algoAdapter = AlgorithmAdapter()
     
     // State
@@ -356,34 +357,29 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
             hudPanel.visibility = if (hudPanel.visibility == android.view.View.VISIBLE) android.view.View.GONE else android.view.View.VISIBLE
         }
 
-        // The selector is the only place settings live (the old SettingsActivity wrote prefs nobody read).
         btnSettings.setOnClickListener {
-            startActivity(Intent(this, SelectorActivity::class.java))
-            finish()
+            val sheet = QuickSettingsBottomSheet.newInstance(
+                cameraId = currentCameraId,
+                mode = currentMode,
+                hdrProfile = launchManager.hdrProfile,
+                eisMode = launchManager.eisMode
+            )
+            sheet.onApply = { cameraId, hdrProfile, eisMode, mode ->
+                launchManager.applyQuickSettings(cameraId, hdrProfile, eisMode)
+                currentCameraId = cameraId
+                currentMode = mode
+                launchManager.featureCombo?.let { selectionPrefs.save(it, launchManager.videoSize) }
+                modePhoto.setTextColor(if (mode == CameraMode.PHOTO) 0xFFFFCC00.toInt() else 0xFFFFFFFF.toInt())
+                modeVideo.setTextColor(if (mode == CameraMode.VIDEO) 0xFFFFCC00.toInt() else 0xFFFFFFFF.toInt())
+                updateShutterButton(recording = false)
+                closeAndReopen()
+            }
+            sheet.show(supportFragmentManager, "quick-settings")
         }
 
         btnSwitch.setOnClickListener {
-            currentCameraId = try {
-                val cameraManager = getSystemService(Context.CAMERA_SERVICE) as CameraManager
-                val chars = cameraManager.getCameraCharacteristics(currentCameraId)
-                val facing = chars.get(CameraCharacteristics.LENS_FACING)
-                if (facing == CameraCharacteristics.LENS_FACING_FRONT) {
-                    "0" // Switch to Primary Rear
-                } else {
-                    "1" // Switch to Primary Front
-                }
-            } catch (e: Exception) {
-                if (currentCameraId == "0") "1" else "0"
-            }
-            launchManager.clearOverrides()
+            switchCameraPreservingSettings()
             closeAndReopen()
-        }
-
-        btnSwitch.setOnLongClickListener {
-            currentCameraId = "4"
-            launchManager.clearOverrides()
-            closeAndReopen()
-            true
         }
 
         modePhoto.setOnClickListener { switchMode(CameraMode.PHOTO) }
@@ -417,6 +413,37 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
         cameraEngine.manual3A.onChanged = {
             runOnUiThread { focusOverlay.locked = cameraEngine.manual3A.locked }
         }
+    }
+
+    private fun switchCameraPreservingSettings() {
+        val manager = getSystemService(Context.CAMERA_SERVICE) as CameraManager
+        val cameraIds = try {
+            manager.cameraIdList.toList()
+        } catch (e: Exception) {
+            Log.e("MainActivity", "Unable to enumerate cameras", e)
+            return
+        }
+        if (cameraIds.isEmpty()) return
+
+        val facingMap = cameraIds.associateWith { id ->
+            try {
+                manager.getCameraCharacteristics(id).get(CameraCharacteristics.LENS_FACING)
+                    ?: CameraCharacteristics.LENS_FACING_EXTERNAL
+            } catch (e: Exception) {
+                CameraCharacteristics.LENS_FACING_EXTERNAL
+            }
+        }
+        val targetId = CameraSwitchPolicy.findNextCameraId(currentCameraId, cameraIds, facingMap)
+        launchManager.featureCombo?.let { selectionPrefs.save(it, launchManager.videoSize) }
+        val current = launchManager.featureCombo?.let { SelectionPrefs.Saved(it, launchManager.videoSize) }
+            ?: selectionPrefs.load(currentCameraId)
+        val resolved = CameraSwitchPolicy.resolveConfigForSwitch(targetId, current, selectionPrefs.load(targetId))
+        if (resolved != null) {
+            launchManager.applySaved(resolved)
+        } else {
+            launchManager.applyQuickSettings(targetId, launchManager.hdrProfile, launchManager.eisMode)
+        }
+        currentCameraId = targetId
     }
 
     /** Once a second while recording: "● mm:ss" in the top bar. */
@@ -1040,11 +1067,10 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
     private fun closeAndReopen() {
         cancelSurfaceViewWait()
         showPreviewView()
-        if (launchManager.syncSwitch) {
+        if (cameraEngine.isCaptureReady) {
             pendingCameraId = currentCameraId
             cameraEngine.closeCamera()
         } else {
-            cameraEngine.closeCamera()
             // Not resumed (onNewIntent arrives before onResume): onResume opens it.
             // A TextureView that just became visible is not available yet; its listener opens the camera.
             if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && previewTargetReady()) openCamera()
@@ -1230,10 +1256,12 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
         runOnUiThread {
             Log.d("MainActivity", "onCameraClosed: HAL has completed device flush and close!")
             val pendingId = pendingCameraId
-            if (launchManager.syncSwitch && pendingId != null) {
+            if (pendingId != null) {
                 pendingCameraId = null
                 Log.d("MainActivity", "onCameraClosed: Triggering delayed open for pending camera: $pendingId")
-                if (previewTargetReady()) openCamera(pendingId)
+                if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && previewTargetReady()) {
+                    openCamera(pendingId)
+                }
             }
         }
     }

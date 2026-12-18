@@ -1,0 +1,15 @@
+<resources>
+    <string-array name="quick_mode_entries">
+        <item>PHOTO</item>
+        <item>VIDEO</item>
+    </string-array>
+    <string-array name="quick_hdr_entries">
+        <item>SDR</item>
+        <item>HLG10 HDR</item>
+    </string-array>
+    <string-array name="quick_eis_entries">
+        <item>OFF</item>
+        <item>ON</item>
+        <item>PREVIEW</item>
+    </string-array>
+</resources>

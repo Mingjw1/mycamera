@@ -115,4 +115,15 @@ class LaunchOverrideManager {
         hdrProfile = saved.combo.dynamicRangeProfile
         videoSize = saved.videoSize
     }
+
+    fun applyQuickSettings(cameraId: String, hdrProfile: Long, eisMode: Int) {
+        this.cameraId = cameraId
+        this.hdrProfile = hdrProfile
+        this.eisMode = eisMode
+        featureCombo = featureCombo?.copy(
+            cameraId = cameraId,
+            stabilizationMode = eisMode,
+            dynamicRangeProfile = hdrProfile
+        )
+    }
 }
