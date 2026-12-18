@@ -2,6 +2,7 @@ package com.mingjw.camera.core
 
 import android.graphics.ImageFormat
 import android.hardware.camera2.CameraCharacteristics
+import android.media.ImageReader
 import android.os.Handler
 import android.util.Log
 import android.util.Size
@@ -18,6 +19,25 @@ class StreamConfigurator(
     private val onSingleStreamConfigured: (resolutionInfo: String) -> Unit,
     private val onSingleStreamFrame: () -> Unit
 ) {
+    private var singleStreamFormat: Int? = null
+    private var singleStreamListener: ImageReader.OnImageAvailableListener? = null
+
+    val isSingleStreamRaw: Boolean
+        get() = singleStreamFormat == ImageFormat.RAW_SENSOR
+
+    fun clearSingleStreamState() {
+        singleStreamFormat = null
+        singleStreamListener = null
+    }
+
+    fun setSingleStreamListener(listener: ImageReader.OnImageAvailableListener) {
+        cameraEngine.streamManager.setImageReaderListener(backgroundHandler, listener)
+    }
+
+    fun restoreSingleStreamListener() {
+        singleStreamListener?.let { setSingleStreamListener(it) }
+    }
+
     /**
      * Dispatch and configure camera streams based on overrideStreamCombo
      * Returns true if handled by Custom Single Stream, false if standard preview pipeline is required.
@@ -49,12 +69,13 @@ class StreamConfigurator(
             // Set Format override in StreamManager and re-select optimal sizes
             cameraEngine.streamManager.setOverrideStreamFormat(format)
             cameraEngine.streamManager.selectOptimalSizes(characteristics, 4.0/3.0)
+            singleStreamFormat = format
 
             val captureSize = cameraEngine.streamManager.getCaptureSize() ?: Size(1920, 1080)
             onSingleStreamConfigured("Single Stream: ${captureSize.width}x${captureSize.height} | Format: $formatName")
 
             // Setup ImageReader for custom format
-            val singleStreamSurface = cameraEngine.streamManager.setupImageReader(backgroundHandler, format) { reader ->
+            val listener = ImageReader.OnImageAvailableListener { reader ->
                 val image = reader.acquireLatestImage()
                 if (image != null) {
                     Log.d("StreamConfigurator", "Frame received: Format=${image.format}, Size=${image.width}x${image.height}, ts=${image.timestamp}")
@@ -62,6 +83,8 @@ class StreamConfigurator(
                     onSingleStreamFrame()
                 }
             }
+            singleStreamListener = listener
+            val singleStreamSurface = cameraEngine.streamManager.setupImageReader(backgroundHandler, format, listener)
 
             // Bind single Surface directly to Repeating Request Preview target without TextureView
             cameraEngine.startPreview(singleStreamSurface, emptyList(), isVideo = false)
@@ -160,9 +183,16 @@ class StreamConfigurator(
                 cameraEngine.startPreview(previewSurface, listOf(captureSurface), isVideo = false)
             }
             3 -> {
-                Log.d("StreamConfigurator", "Configuring Combo 3: Preview + Video Recording streams")
+                Log.d("StreamConfigurator", "Configuring Combo 3: Preview + Video Recording + Snapshot streams")
                 if (mediaRecorderSurface != null) {
-                    cameraEngine.startPreview(previewSurface, listOf(mediaRecorderSurface), isVideo = true, hdrSurfaces = setOf(mediaRecorderSurface))
+                    val snapshotSurface = cameraEngine.streamManager.setupImageReader(backgroundHandler) { }
+                    cameraEngine.startPreview(
+                        previewSurface,
+                        listOf(mediaRecorderSurface, snapshotSurface),
+                        isVideo = true,
+                        hdrSurfaces = setOf(mediaRecorderSurface),
+                        stillSurfaces = setOf(snapshotSurface)
+                    )
                 } else {
                     cameraEngine.startPreview(previewSurface, emptyList(), isVideo = false)
                 }
@@ -176,7 +206,13 @@ class StreamConfigurator(
                         add(mediaRecorderSurface)
                     }
                 }
-                cameraEngine.startPreview(previewSurface, outputSurfaces, isVideo = true, hdrSurfaces = setOfNotNull(mediaRecorderSurface))
+                cameraEngine.startPreview(
+                    previewSurface,
+                    outputSurfaces,
+                    isVideo = true,
+                    hdrSurfaces = setOfNotNull(mediaRecorderSurface),
+                    stillSurfaces = setOf(captureSurface)
+                )
             }
             else -> {
                 // Default Tab Behavior
@@ -185,7 +221,14 @@ class StreamConfigurator(
                     cameraEngine.startPreview(previewSurface, listOf(captureSurface), isVideo = false)
                 } else {
                     if (mediaRecorderSurface != null) {
-                        cameraEngine.startPreview(previewSurface, listOf(mediaRecorderSurface), isVideo = true, hdrSurfaces = setOf(mediaRecorderSurface))
+                        val snapshotSurface = cameraEngine.streamManager.setupImageReader(backgroundHandler) { }
+                        cameraEngine.startPreview(
+                            previewSurface,
+                            listOf(mediaRecorderSurface, snapshotSurface),
+                            isVideo = true,
+                            hdrSurfaces = setOf(mediaRecorderSurface),
+                            stillSurfaces = setOf(snapshotSurface)
+                        )
                     } else {
                         cameraEngine.startPreview(previewSurface, emptyList(), isVideo = false)
                     }

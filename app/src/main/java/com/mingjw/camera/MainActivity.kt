@@ -10,6 +10,7 @@ import android.content.pm.PackageManager
 import android.graphics.Matrix
 import android.graphics.SurfaceTexture
 import android.hardware.camera2.*
+import android.media.Image
 import android.hardware.camera2.params.DynamicRangeProfiles
 import android.os.Bundle
 import android.os.Handler
@@ -45,7 +46,9 @@ import com.mingjw.camera.core.combo.FeatureCombo
 import com.mingjw.camera.core.combo.PreviewTransform
 import com.mingjw.camera.core.combo.StreamRole
 import com.mingjw.camera.core.combo.ZoomMapping
+import com.mingjw.camera.core.combo.toDim
 import com.mingjw.camera.core.combo.toSize
+import com.mingjw.camera.core.stress.FlushStressCommand
 import com.mingjw.camera.algo.AlgorithmAdapter
 import java.util.Locale
 import kotlin.math.abs
@@ -60,6 +63,7 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
     private lateinit var surfaceView: SurfaceView
     private lateinit var previewContainer: View
     private lateinit var btnShutter: ImageButton
+    private lateinit var btnSnapshot: ImageButton
     private lateinit var imgThumbnail: ImageView
     private lateinit var modePhoto: TextView
     private lateinit var modeVideo: TextView
@@ -109,6 +113,10 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
     private lateinit var btnSwitch: ImageButton
     private var isFlashEnabled = false
     private var currentUiRotation = 0f
+    private var snapshotPending = false
+    private var activeCameraCharacteristics: CameraCharacteristics? = null
+    private var rawCapturePending = false
+    private var rawCaptureCoordinator: RawCaptureCoordinator<Image, TotalCaptureResult>? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -141,6 +149,7 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
         surfaceView = findViewById(R.id.surface_view)
         previewContainer = findViewById(R.id.container)
         btnShutter = findViewById(R.id.btn_shutter)
+        btnSnapshot = findViewById(R.id.btn_snapshot)
         imgThumbnail = findViewById(R.id.img_thumbnail)
         modePhoto = findViewById(R.id.mode_photo)
         modeVideo = findViewById(R.id.mode_video)
@@ -281,6 +290,7 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
             mediaRepo = mediaRepo,
             onRecordingStateChanged = { recording ->
                 updateShutterButton(recording)
+                updateSnapshotButton()
                 if (recording) {
                     txtRecordTime.visibility = android.view.View.VISIBLE
                     txtRecordTime.removeCallbacks(recordTicker)
@@ -399,6 +409,8 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
             }
         }
 
+        btnSnapshot.setOnClickListener { captureVideoSnapshot() }
+
         imgThumbnail.setOnClickListener {
             val intent = Intent(Intent.ACTION_VIEW).apply { 
                 type = "image/*"
@@ -418,6 +430,40 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
             if (start == 0L) return
             txtRecordTime.text = "● " + VideoRecorderController.formatElapsed(System.currentTimeMillis() - start)
             txtRecordTime.postDelayed(this, 1000L)
+        }
+    }
+
+    /** Re-enables the button if the HAL never delivers a snapshot and saveImage never calls back. */
+    private val snapshotTimeout = Runnable {
+        snapshotPending = false
+        updateSnapshotButton()
+    }
+
+    /**
+     * Interleaves a JPEG capture with the video repeating request. The recording keeps running;
+     * the resulting frame is saved through the same MediaStore path as a normal photo.
+     */
+    private fun captureVideoSnapshot() {
+        if (currentMode != CameraMode.VIDEO || !recorderController.isRecording || snapshotPending) return
+        snapshotPending = true
+        updateSnapshotButton()
+        mainHandler.removeCallbacks(snapshotTimeout)
+        mainHandler.postDelayed(snapshotTimeout, 5_000L)
+
+        val submitted = takePicture(
+            videoSnapshot = true,
+            label = "tag=ui-video-snapshot shot=1/1",
+            onSaved = {
+                snapshotPending = false
+                mainHandler.removeCallbacks(snapshotTimeout)
+                updateSnapshotButton()
+                Toast.makeText(this, "Snapshot saved", Toast.LENGTH_SHORT).show()
+            }
+        )
+        if (!submitted) {
+            snapshotPending = false
+            mainHandler.removeCallbacks(snapshotTimeout)
+            updateSnapshotButton()
         }
     }
 
@@ -442,7 +488,10 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
         val videoSize = launchManager.videoSize
             ?: combo.streams.firstOrNull { it.role == StreamRole.PREVIEW }?.size
             ?: combo.streams.first().size
-        return combo.withVideoStream(videoSize)
+        val withVideo = combo.withVideoStream(videoSize)
+        val snapshotSize = launchManager.captureSize?.toDim()
+            ?: cameraEngine.streamManager.getCaptureSize()?.toDim()
+        return snapshotSize?.let { withVideo.withStillStream(it) } ?: withVideo
     }
 
     /**
@@ -519,6 +568,7 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
             btnFlash,
             txtRecordTime,
             btnShutter,
+            btnSnapshot,
             btnSwitch,
             imgThumbnail,
             modePhoto,
@@ -549,6 +599,20 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
         }
     }
 
+    /** The snapshot action is only meaningful while a video is actually being recorded. */
+    private fun updateSnapshotButton() {
+        if (!::btnSnapshot.isInitialized || !::recorderController.isInitialized || !::cameraEngine.isInitialized) return
+        val snapshotTargetReady = if (launchManager.featureCombo != null) {
+            cameraEngine.streamManager.getRoleSurface(StreamRole.STILL) != null
+        } else {
+            cameraEngine.streamManager.getCaptureSurface() != null
+        }
+        val recording = currentMode == CameraMode.VIDEO && recorderController.isRecording && snapshotTargetReady
+        btnSnapshot.visibility = if (recording) View.VISIBLE else View.GONE
+        btnSnapshot.isEnabled = recording && !snapshotPending
+        btnSnapshot.alpha = if (snapshotPending) 0.45f else 1f
+    }
+
     private fun describeFeatures(combo: FeatureCombo): String {
         val hdr = if (combo.dynamicRangeProfile == DynamicRangeProfiles.STANDARD) "SDR" else "HLG10/HDR(${combo.dynamicRangeProfile})"
         val eis = when (combo.stabilizationMode) {
@@ -565,6 +629,7 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
         modePhoto.setTextColor(if (mode == CameraMode.PHOTO) 0xFFFFCC00.toInt() else 0xFFFFFFFF.toInt())
         modeVideo.setTextColor(if (mode == CameraMode.VIDEO) 0xFFFFCC00.toInt() else 0xFFFFFFFF.toInt())
         updateShutterButton(recording = false)
+        updateSnapshotButton()
         if (mode == CameraMode.VIDEO && launchManager.featureCombo == null) {
             // Encoder must match the profile the legacy session streams with (HLG/DV/HDR10), not always H.264.
             recorderController.prepareMediaRecorder(
@@ -596,36 +661,46 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
         videoSnapshot: Boolean = false,
         withRepeating: Boolean = false,
         options: ShotOptions? = null,
-        label: String = "tag=ui shot=1/1"
-    ) {
+        label: String = "tag=ui shot=1/1",
+        onSaved: (() -> Unit)? = null
+    ): Boolean {
         val shot = options ?: ShotOptions(
             flashMode = if (isFlashEnabled) ShotOptions.FlashMode.ALWAYS else ShotOptions.FlashMode.OFF
         )
-        val combo = launchManager.featureCombo
+        if (streamConfigurator.isSingleStreamRaw) {
+            return takeRawPicture(shot, label, onSaved)
+        }
+        val combo = effectiveCombo()
         if (combo != null) {
             val stillSpec = combo.streams.firstOrNull { it.role == StreamRole.STILL }
             if (stillSpec == null) {
                 Log.w(CaptureTestCommand.LOG_TAG, "$label skipped: the combination has no STILL stream")
                 Toast.makeText(this, "This combination has no STILL stream", Toast.LENGTH_SHORT).show()
-                return
+                return false
             }
             // Reuse the reader the session was configured with; replacing it would invalidate the session.
             val surface = cameraEngine.streamManager.getRoleSurface(StreamRole.STILL)
             if (surface == null) {
                 Log.w(CaptureTestCommand.LOG_TAG, "$label skipped: STILL reader not configured")
                 Toast.makeText(this, "STILL reader not configured", Toast.LENGTH_SHORT).show()
-                return
+                return false
             }
             cameraEngine.streamManager.setRoleImageListener(StreamRole.STILL, backgroundHandler!!) { reader ->
                 val image = reader.acquireNextImage() ?: return@setRoleImageListener
                 Log.i(CaptureTestCommand.LOG_TAG, "still image ${image.width}x${image.height} format=${image.format} ts=${image.timestamp}")
                 val bytes = ImageUtils.imageToByteArray(image)
                 image.close()
-                mediaRepo.saveImage(bytes) { bitmap -> runOnUiThread { showThumbnail(bitmap) } }
+                mediaRepo.saveImage(bytes) { bitmap ->
+                    runOnUiThread {
+                        showThumbnail(bitmap)
+                        onSaved?.invoke()
+                    }
+                }
             }
             cameraEngine.takePicture(surface, videoSnapshot, withRepeating, shot, label)
-            return
+            return true
         }
+
         val captureSurface = cameraEngine.streamManager.setupImageReader(backgroundHandler!!) { reader ->
             val image = reader.acquireNextImage() ?: return@setupImageReader
             Log.i(CaptureTestCommand.LOG_TAG, "still image ${image.width}x${image.height} format=${image.format} ts=${image.timestamp}")
@@ -633,10 +708,81 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
             image.close()
             
             mediaRepo.saveImage(bytes) { bitmap ->
-                runOnUiThread { showThumbnail(bitmap) }
+                runOnUiThread {
+                    showThumbnail(bitmap)
+                    onSaved?.invoke()
+                }
             }
         }
         cameraEngine.takePicture(captureSurface, videoSnapshot, withRepeating, shot, label)
+        return true
+    }
+
+    private fun takeRawPicture(
+        options: ShotOptions,
+        label: String,
+        onSaved: (() -> Unit)?
+    ): Boolean {
+        if (rawCapturePending) return false
+        val characteristics = activeCameraCharacteristics
+        val surface = cameraEngine.streamManager.getCaptureSurface()
+        if (characteristics == null || surface == null) {
+            Toast.makeText(this, "RAW capture is not ready", Toast.LENGTH_SHORT).show()
+            return false
+        }
+
+        rawCapturePending = true
+        runOnUiThread { btnShutter.isEnabled = false }
+
+        lateinit var coordinator: RawCaptureCoordinator<Image, TotalCaptureResult>
+        fun finish(saved: Boolean) {
+            if (rawCaptureCoordinator !== coordinator) return
+            rawCaptureCoordinator = null
+            rawCapturePending = false
+            streamConfigurator.restoreSingleStreamListener()
+            runOnUiThread {
+                btnShutter.isEnabled = true
+                if (saved) {
+                    onSaved?.invoke()
+                    Toast.makeText(this, "RAW DNG saved", Toast.LENGTH_SHORT).show()
+                } else {
+                    Toast.makeText(this, "RAW capture failed", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+        coordinator = RawCaptureCoordinator(
+            onComplete = { image, result ->
+                mediaRepo.saveDng(image, characteristics, result, ::finish)
+            },
+            onDiscardImage = { it.close() }
+        )
+        rawCaptureCoordinator = coordinator
+        streamConfigurator.setSingleStreamListener { reader ->
+            reader.acquireNextImage()?.let(coordinator::submitImage)
+        }
+        cameraEngine.takePicture(
+            captureSurface = surface,
+            options = options,
+            label = label,
+            onStillCaptureCompleted = coordinator::submitResult,
+            onStillCaptureFailed = {
+                coordinator.cancel()
+                finish(false)
+            }
+        )
+        return true
+    }
+
+    private fun cancelRawCapture() {
+        rawCaptureCoordinator?.cancel()
+        rawCaptureCoordinator = null
+        rawCapturePending = false
+        if (::streamConfigurator.isInitialized) {
+            streamConfigurator.restoreSingleStreamListener()
+        }
+        if (::btnShutter.isInitialized) {
+            runOnUiThread { btnShutter.isEnabled = true }
+        }
     }
 
     /** Receives CaptureTestCommand.ACTION broadcasts; registered only while resumed (see onResume/onPause). */
@@ -658,6 +804,41 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
             updateZoomSeekBar()
             Log.i(CaptureTestCommand.LOG_TAG, "zoom requested=$ratio applied=${zoom.getGlobalZoom()}")
         }
+    }
+
+    /**
+     * Flush stress on the open session (see FlushStressCommand), and its stop:
+     *   adb shell am broadcast -a com.mingjw.camera.action.FLUSH_STRESS_STOP -p com.mingjw.camera
+     * Registered only while resumed, like the CAPTURE receiver; onPause closes the camera, which ends a run.
+     */
+    private val flushStressReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action == FlushStressCommand.STOP_ACTION) {
+                cameraEngine.stopFlushStress("stopped by broadcast")
+                return
+            }
+            val cmd = FlushStressCommand.parse(intent::getIntExtra, intent::getStringExtra)
+            val still = if (cmd.captureEvery > 0) stressStillSurface() else null
+            if (!cameraEngine.startFlushStress(cmd, still)) {
+                Log.w(FlushStressCommand.LOG_TAG, "tag=${cmd.tag} not started: no open session, or a run is going")
+            }
+        }
+    }
+
+    /**
+     * STILL stream of the open session for flush stress stills; its images are dropped, not saved.
+     * Null when the session has none.
+     */
+    private fun stressStillSurface(): Surface? {
+        val drop = android.media.ImageReader.OnImageAvailableListener { reader -> reader.acquireNextImage()?.close() }
+        val streams = cameraEngine.streamManager
+        if (launchManager.featureCombo != null) {
+            val surface = streams.getRoleSurface(StreamRole.STILL) ?: return null
+            streams.setRoleImageListener(StreamRole.STILL, backgroundHandler!!, drop)
+            return surface
+        }
+        if (streams.getCaptureSurface() == null) return null
+        return streams.setupImageReader(backgroundHandler!!, listener = drop)
     }
 
     /** adb-driven capture (see CaptureTestCommand); "CaptureTest" log lines mark each step for the HAL logs. */
@@ -865,6 +1046,11 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
         ContextCompat.registerReceiver(
             this, zoomTestReceiver, IntentFilter(CaptureTestCommand.ZOOM_ACTION), ContextCompat.RECEIVER_EXPORTED
         )
+        ContextCompat.registerReceiver(
+            this, flushStressReceiver,
+            IntentFilter(FlushStressCommand.ACTION).apply { addAction(FlushStressCommand.STOP_ACTION) },
+            ContextCompat.RECEIVER_EXPORTED
+        )
     }
 
     /** Pending [openCameraAfterNextDraw]; dropped by onPause. */
@@ -905,15 +1091,19 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
         cancelDrawOpen()
         unregisterReceiver(captureTestReceiver)
         unregisterReceiver(zoomTestReceiver)
+        unregisterReceiver(flushStressReceiver)
         mainHandler.removeCallbacksAndMessages(captureTestToken)
         orientationTracker.stop()
         if (recorderController.isRecording) recorderController.toggleRecording()
         cancelSurfaceViewWait()
+        cancelRawCapture()
         cameraEngine.closeCamera()
         super.onPause()
     }
 
     override fun onCameraOpened(characteristics: CameraCharacteristics) {
+        activeCameraCharacteristics = characteristics
+        streamConfigurator.clearSingleStreamState()
         runOnUiThread { syncZoomUi(); updateFlashUi(); focusOverlay.clear() } // engine already read CONTROL_ZOOM_RATIO_RANGE and reset to 1x
 
         // 0. Intercept for Direct Single Open VTS Session Re-Configuration Stress Testing
@@ -1062,6 +1252,7 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
     }
 
     override fun onDestroy() {
+        mainHandler.removeCallbacks(snapshotTimeout)
         recorderController.release()
         stopBackgroundThread()
         super.onDestroy()

@@ -107,6 +107,10 @@ class StreamManager(private val context: Context?) {
 
     fun getCaptureSurface(): Surface? = currentSurface
 
+    fun setImageReaderListener(handler: Handler, listener: ImageReader.OnImageAvailableListener) {
+        imageReader?.setOnImageAvailableListener(listener, handler)
+    }
+
     // --- Feature-combination path: one reader per stream index, explicit size, released together ---
 
     /** Keyed by stream index so two STILL or two ANALYSIS streams in one combo never evict each other. */
