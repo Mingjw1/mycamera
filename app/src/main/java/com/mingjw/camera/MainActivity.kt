@@ -115,7 +115,7 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
     private var activeCameraCharacteristics: CameraCharacteristics? = null
     private var rawCapturePending = false
     private var rawCaptureCoordinator: RawCaptureCoordinator<Image, TotalCaptureResult>? = null
-    private var rawCaptureTimeout: Runnable? = null
+    @Volatile private var rawCaptureTimeout: Runnable? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -187,7 +187,7 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
         textureView.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
             // Fires on first draw: at startup, and when leaving SurfaceView mode made the view visible again.
             override fun onSurfaceTextureAvailable(s: SurfaceTexture, w: Int, h: Int) {
-                if (!wantsSurfaceView()) openCamera()
+                if (!wantsSurfaceView() && pendingCameraId == null && !cameraEngine.isCameraBusy) openCamera()
             }
             override fun onSurfaceTextureSizeChanged(s: SurfaceTexture, w: Int, h: Int) { applyPreviewTransform() }
             override fun onSurfaceTextureDestroyed(s: SurfaceTexture) = true
@@ -365,14 +365,37 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
                 eisMode = launchManager.eisMode
             )
             sheet.onApply = { cameraId, hdrProfile, eisMode, mode ->
-                launchManager.applyQuickSettings(cameraId, hdrProfile, eisMode)
+                val current = launchManager.featureCombo?.let {
+                    SelectionPrefs.Saved(it, launchManager.videoSize)
+                } ?: selectionPrefs.load(currentCameraId)
+                val target = selectionPrefs.load(cameraId)
+                val resolved = CameraSwitchPolicy.resolveConfigForSwitch(cameraId, current, target)
+                if (resolved != null) {
+                    launchManager.applySaved(
+                        resolved.copy(
+                            combo = resolved.combo.copy(
+                                stabilizationMode = eisMode,
+                                dynamicRangeProfile = hdrProfile
+                            )
+                        )
+                    )
+                } else {
+                    launchManager.applyQuickSettings(cameraId, hdrProfile, eisMode)
+                }
                 currentCameraId = cameraId
                 currentMode = mode
                 launchManager.featureCombo?.let { selectionPrefs.save(it, launchManager.videoSize) }
                 modePhoto.setTextColor(if (mode == CameraMode.PHOTO) 0xFFFFCC00.toInt() else 0xFFFFFFFF.toInt())
                 modeVideo.setTextColor(if (mode == CameraMode.VIDEO) 0xFFFFCC00.toInt() else 0xFFFFFFFF.toInt())
                 updateShutterButton(recording = false)
+                if (mode == CameraMode.VIDEO && launchManager.featureCombo == null) {
+                    recorderController.prepareMediaRecorder(
+                        cameraEngine.streamManager.getVideoSize(),
+                        dynamicRangeProfile = hdrProfile
+                    )
+                }
                 closeAndReopen()
+                updateSnapshotButton()
             }
             sheet.show(supportFragmentManager, "quick-settings")
         }
@@ -786,7 +809,7 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
 
         lateinit var coordinator: RawCaptureCoordinator<Image, TotalCaptureResult>
         fun clearTimeout() {
-            rawCaptureTimeout?.let(mainHandler::removeCallbacks)
+            rawCaptureTimeout?.let { backgroundHandler?.removeCallbacks(it) }
             rawCaptureTimeout = null
         }
         fun finish(saved: Boolean, timedOut: Boolean = false) {
@@ -818,7 +841,7 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
         rawCaptureCoordinator = coordinator
         rawCaptureTimeout = Runnable {
             if (rawCaptureCoordinator === coordinator) coordinator.triggerTimeout()
-        }.also { mainHandler.postDelayed(it, 4000L) }
+        }.also { backgroundHandler?.postDelayed(it, 4000L) }
         val listener = object : ImageReader.OnImageAvailableListener {
             override fun onImageAvailable(reader: ImageReader) {
                 reader.acquireNextImage()?.let(coordinator::submitImage)
@@ -847,13 +870,17 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
     }
 
     private fun cancelRawCapture() {
-        rawCaptureTimeout?.let(mainHandler::removeCallbacks)
+        rawCaptureTimeout?.let { backgroundHandler?.removeCallbacks(it) }
         rawCaptureTimeout = null
         rawCaptureCoordinator?.cancel()
         rawCaptureCoordinator = null
         rawCapturePending = false
         if (::streamConfigurator.isInitialized) {
-            streamConfigurator.restoreSingleStreamListener()
+            if (streamConfigurator.isSingleStreamRaw) {
+                streamConfigurator.restoreSingleStreamListener()
+            } else {
+                cameraEngine.streamManager.restoreFormatImageListener(android.graphics.ImageFormat.RAW_SENSOR)
+            }
         }
         if (::btnShutter.isInitialized) {
             runOnUiThread { btnShutter.isEnabled = true }
@@ -1067,7 +1094,9 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
     private fun closeAndReopen() {
         cancelSurfaceViewWait()
         showPreviewView()
-        if (cameraEngine.isCaptureReady) {
+        cancelRawCapture()
+        if (recorderController.isRecording) recorderController.toggleRecording()
+        if (cameraEngine.isCameraBusy) {
             pendingCameraId = currentCameraId
             cameraEngine.closeCamera()
         } else {
@@ -1140,6 +1169,7 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
     }
 
     override fun onPause() {
+        pendingCameraId = null
         cancelDrawOpen()
         unregisterReceiver(captureTestReceiver)
         unregisterReceiver(zoomTestReceiver)

@@ -2,6 +2,8 @@ package com.mingjw.camera.core
 
 import android.content.Intent
 import android.hardware.camera2.CameraMetadata
+import android.graphics.ImageFormat
+import android.hardware.camera2.params.DynamicRangeProfiles
 import android.util.Log
 import android.util.Size
 import com.mingjw.camera.core.combo.Dim
@@ -123,7 +125,15 @@ class LaunchOverrideManager {
         featureCombo = featureCombo?.copy(
             cameraId = cameraId,
             stabilizationMode = eisMode,
-            dynamicRangeProfile = hdrProfile
+            dynamicRangeProfile = hdrProfile,
+            streams = featureCombo!!.streams.map { stream ->
+                stream.copy(
+                    hlg10 = hdrProfile != DynamicRangeProfiles.STANDARD &&
+                        stream.format != ImageFormat.RAW_SENSOR &&
+                        stream.format != ImageFormat.JPEG &&
+                        stream.format != ImageFormat.JPEG_R
+                )
+            }
         )
     }
 }

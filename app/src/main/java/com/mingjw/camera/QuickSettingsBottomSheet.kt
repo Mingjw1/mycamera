@@ -69,6 +69,7 @@ class QuickSettingsBottomSheet : BottomSheetDialogFragment() {
         )
 
         view.findViewById<Button>(R.id.quick_advanced_button).setOnClickListener {
+            dismiss()
             startActivity(android.content.Intent(requireContext(), SelectorActivity::class.java))
         }
         view.findViewById<Button>(R.id.quick_apply_button).setOnClickListener {

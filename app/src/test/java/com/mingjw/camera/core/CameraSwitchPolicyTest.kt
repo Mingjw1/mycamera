@@ -74,4 +74,22 @@ class CameraSwitchPolicyTest {
         assertEquals(savedBack.combo.dynamicRangeProfile, adapted.combo.dynamicRangeProfile)
         assertEquals(savedBack.videoSize, adapted.videoSize)
     }
+
+    @Test
+    fun quickSettingsEnableHdrOnDisplayStreamsWithoutChangingRawStream() {
+        val manager = LaunchOverrideManager()
+        manager.applySaved(savedBack.copy(combo = savedBack.combo.copy(
+            streams = listOf(
+                savedBack.combo.streams.single(),
+                StreamSpec(ImageFormat.RAW_SENSOR, Dim(4096, 3072), StreamRole.ANALYSIS, ConsumerType.IMAGE_READER)
+            )
+        )))
+
+        manager.applyQuickSettings("0", 2L, CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_ON)
+
+        assertEquals(true, manager.featureCombo?.streams?.first()?.hlg10)
+        assertEquals(false, manager.featureCombo?.streams?.last()?.hlg10)
+        assertEquals(2L, manager.hdrProfile)
+        assertEquals(CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_ON, manager.eisMode)
+    }
 }

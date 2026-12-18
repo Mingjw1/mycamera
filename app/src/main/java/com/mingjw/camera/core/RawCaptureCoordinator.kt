@@ -15,6 +15,7 @@ class RawCaptureCoordinator<I, R>(
     val isPending: Boolean
         get() = active
 
+    @Synchronized
     fun submitImage(value: I) {
         if (!active || image != null) {
             onDiscardImage(value)
@@ -24,6 +25,7 @@ class RawCaptureCoordinator<I, R>(
         completeIfReady()
     }
 
+    @Synchronized
     fun submitResult(value: R) {
         if (!active || result != null) {
             return
@@ -32,6 +34,7 @@ class RawCaptureCoordinator<I, R>(
         completeIfReady()
     }
 
+    @Synchronized
     fun cancel() {
         image?.let(onDiscardImage)
         image = null
@@ -39,12 +42,14 @@ class RawCaptureCoordinator<I, R>(
         active = false
     }
 
+    @Synchronized
     fun triggerTimeout() {
         if (!active) return
         cancel()
         onTimeout()
     }
 
+    @Synchronized
     private fun completeIfReady() {
         val completedImage = image ?: return
         val completedResult = result ?: return

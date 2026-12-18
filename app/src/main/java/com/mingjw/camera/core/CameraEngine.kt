@@ -34,6 +34,8 @@ class CameraEngine(private val context: Context, private val backgroundHandler: 
 
     private val cameraManager = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
     private var cameraDevice: CameraDevice? = null
+    @Volatile private var cameraOpening = false
+    @Volatile private var openRequestToken = 0L
     private var captureSession: CameraCaptureSession? = null
     private var previewRequestBuilder: CaptureRequest.Builder? = null
     /** Targets of [previewRequestBuilder], for still requests that also fill them (CaptureTestCommand.withRepeating). */
@@ -67,6 +69,9 @@ class CameraEngine(private val context: Context, private val backgroundHandler: 
         this.listener = listener
     }
 
+    val isCameraBusy: Boolean
+        get() = cameraOpening || cameraDevice != null
+
     @SuppressLint("MissingPermission")
     fun openCamera(
         cameraId: String,
@@ -76,6 +81,8 @@ class CameraEngine(private val context: Context, private val backgroundHandler: 
         hdrProfile: Long = 1L
     ) {
         try {
+            val requestToken = ++openRequestToken
+            cameraOpening = true
             selectedEisMode = eisMode
             selectedHdrProfile = hdrProfile
 
@@ -88,6 +95,11 @@ class CameraEngine(private val context: Context, private val backgroundHandler: 
             
             cameraManager.openCamera(cameraId, object : CameraDevice.StateCallback() {
                 override fun onOpened(camera: CameraDevice) {
+                    cameraOpening = false
+                    if (requestToken != openRequestToken) {
+                        camera.close()
+                        return
+                    }
                     cameraDevice = camera
                     listener?.onCameraOpened(characteristics)
                 }
@@ -95,7 +107,6 @@ class CameraEngine(private val context: Context, private val backgroundHandler: 
                     Log.w(CaptureTestCommand.LOG_TAG, "camera $cameraId disconnected")
                     stopFlushStress("camera_error=disconnected")
                     closeCamera()
-                    listener?.onCameraClosed()
                 }
                 override fun onError(camera: CameraDevice, error: Int) {
                     Log.e(CaptureTestCommand.LOG_TAG, "camera $cameraId error=$error")
@@ -105,11 +116,13 @@ class CameraEngine(private val context: Context, private val backgroundHandler: 
                 }
                 override fun onClosed(camera: CameraDevice) {
                     super.onClosed(camera)
+                    cameraOpening = false
                     Log.d("CameraEngine", "HAL CameraDevice onClosed callback completed!")
                     listener?.onCameraClosed()
                 }
             }, backgroundHandler)
         } catch (e: Exception) {
+            cameraOpening = false
             Log.e("CameraEngine", "Failed to open camera", e)
             Log.e(CaptureTestCommand.LOG_TAG, "camera $cameraId open failed: ${e.message}")
         }
@@ -677,6 +690,8 @@ class CameraEngine(private val context: Context, private val backgroundHandler: 
     }
 
     fun closeCamera() {
+        openRequestToken++
+        cameraOpening = false
         stopFlushStress("camera closed")
         restorePreviewAe = false
         manual3A.detach()
