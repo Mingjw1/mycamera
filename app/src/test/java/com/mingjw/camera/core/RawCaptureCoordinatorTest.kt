@@ -66,4 +66,58 @@ class RawCaptureCoordinatorTest {
         assertEquals(listOf("image"), discarded)
         assertFalse(coordinator.isPending)
     }
+
+    @Test
+    fun timeoutDiscardsBufferedImageAndIgnoresLateResult() {
+        val discarded = mutableListOf<String>()
+        var timedOut = 0
+        val coordinator = RawCaptureCoordinator(
+            onComplete = { _: String, _: String -> },
+            onDiscardImage = { discarded += it },
+            onTimeout = { timedOut++ }
+        )
+
+        coordinator.submitImage("image")
+        coordinator.triggerTimeout()
+        coordinator.submitResult("late-result")
+
+        assertEquals(listOf("image"), discarded)
+        assertEquals(1, timedOut)
+        assertFalse(coordinator.isPending)
+    }
+
+    @Test
+    fun timeoutMakesResultOnlyCaptureInactiveAndDiscardsLateImage() {
+        val discarded = mutableListOf<String>()
+        var timedOut = 0
+        val coordinator = RawCaptureCoordinator(
+            onComplete = { _: String, _: String -> },
+            onDiscardImage = { discarded += it },
+            onTimeout = { timedOut++ }
+        )
+
+        coordinator.submitResult("result")
+        coordinator.triggerTimeout()
+        coordinator.submitImage("late-image")
+
+        assertEquals(listOf("late-image"), discarded)
+        assertEquals(1, timedOut)
+        assertFalse(coordinator.isPending)
+    }
+
+    @Test
+    fun timeoutDoesNotFireAfterSuccessfulCompletion() {
+        var timedOut = 0
+        val coordinator = RawCaptureCoordinator(
+            onComplete = { _: String, _: String -> },
+            onTimeout = { timedOut++ }
+        )
+
+        coordinator.submitImage("image")
+        coordinator.submitResult("result")
+        coordinator.triggerTimeout()
+
+        assertEquals(0, timedOut)
+        assertFalse(coordinator.isPending)
+    }
 }

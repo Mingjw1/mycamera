@@ -5,7 +5,8 @@ package com.mingjw.camera.core
  */
 class RawCaptureCoordinator<I, R>(
     private val onComplete: (image: I, result: R) -> Unit,
-    private val onDiscardImage: (I) -> Unit = {}
+    private val onDiscardImage: (I) -> Unit = {},
+    private val onTimeout: () -> Unit = {}
 ) {
     private var image: I? = null
     private var result: R? = null
@@ -36,6 +37,12 @@ class RawCaptureCoordinator<I, R>(
         image = null
         result = null
         active = false
+    }
+
+    fun triggerTimeout() {
+        if (!active) return
+        cancel()
+        onTimeout()
     }
 
     private fun completeIfReady() {

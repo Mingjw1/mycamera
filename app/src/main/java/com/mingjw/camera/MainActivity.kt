@@ -11,6 +11,7 @@ import android.graphics.Matrix
 import android.graphics.SurfaceTexture
 import android.hardware.camera2.*
 import android.media.Image
+import android.media.ImageReader
 import android.hardware.camera2.params.DynamicRangeProfiles
 import android.os.Bundle
 import android.os.Handler
@@ -117,6 +118,7 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
     private var activeCameraCharacteristics: CameraCharacteristics? = null
     private var rawCapturePending = false
     private var rawCaptureCoordinator: RawCaptureCoordinator<Image, TotalCaptureResult>? = null
+    private var rawCaptureTimeout: Runnable? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -668,12 +670,38 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
             flashMode = if (isFlashEnabled) ShotOptions.FlashMode.ALWAYS else ShotOptions.FlashMode.OFF
         )
         if (streamConfigurator.isSingleStreamRaw) {
-            return takeRawPicture(shot, label, onSaved)
+            val surface = cameraEngine.streamManager.getCaptureSurface()
+            if (surface == null) {
+                Toast.makeText(this, "RAW capture is not ready", Toast.LENGTH_SHORT).show()
+                return false
+            }
+            return takeRawPicture(
+                captureSurface = surface,
+                restoreStream = streamConfigurator::restoreSingleStreamListener,
+                options = shot,
+                label = label,
+                onSaved = onSaved
+            )
         }
         val combo = effectiveCombo()
         if (combo != null) {
             val stillSpec = combo.streams.firstOrNull { it.role == StreamRole.STILL }
             if (stillSpec == null) {
+                if (combo.rawAnalysisStream() != null) {
+                    val rawSurface = cameraEngine.streamManager.getFormatSurface(android.graphics.ImageFormat.RAW_SENSOR)
+                    if (rawSurface == null) {
+                        Log.w(CaptureTestCommand.LOG_TAG, "$label skipped: RAW reader not configured")
+                        Toast.makeText(this, "RAW reader not configured", Toast.LENGTH_SHORT).show()
+                        return false
+                    }
+                    return takeRawPicture(
+                        captureSurface = rawSurface,
+                        restoreStream = { cameraEngine.streamManager.restoreFormatImageListener(android.graphics.ImageFormat.RAW_SENSOR) },
+                        options = shot,
+                        label = label,
+                        onSaved = onSaved
+                    )
+                }
                 Log.w(CaptureTestCommand.LOG_TAG, "$label skipped: the combination has no STILL stream")
                 Toast.makeText(this, "This combination has no STILL stream", Toast.LENGTH_SHORT).show()
                 return false
@@ -719,14 +747,15 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
     }
 
     private fun takeRawPicture(
+        captureSurface: Surface,
+        restoreStream: () -> Unit,
         options: ShotOptions,
         label: String,
         onSaved: (() -> Unit)?
     ): Boolean {
         if (rawCapturePending) return false
         val characteristics = activeCameraCharacteristics
-        val surface = cameraEngine.streamManager.getCaptureSurface()
-        if (characteristics == null || surface == null) {
+        if (characteristics == null) {
             Toast.makeText(this, "RAW capture is not ready", Toast.LENGTH_SHORT).show()
             return false
         }
@@ -735,14 +764,21 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
         runOnUiThread { btnShutter.isEnabled = false }
 
         lateinit var coordinator: RawCaptureCoordinator<Image, TotalCaptureResult>
-        fun finish(saved: Boolean) {
+        fun clearTimeout() {
+            rawCaptureTimeout?.let(mainHandler::removeCallbacks)
+            rawCaptureTimeout = null
+        }
+        fun finish(saved: Boolean, timedOut: Boolean = false) {
             if (rawCaptureCoordinator !== coordinator) return
+            clearTimeout()
             rawCaptureCoordinator = null
             rawCapturePending = false
-            streamConfigurator.restoreSingleStreamListener()
+            restoreStream()
             runOnUiThread {
                 btnShutter.isEnabled = true
-                if (saved) {
+                if (timedOut) {
+                    Toast.makeText(this, "RAW capture timed out - restored", Toast.LENGTH_SHORT).show()
+                } else if (saved) {
                     onSaved?.invoke()
                     Toast.makeText(this, "RAW DNG saved", Toast.LENGTH_SHORT).show()
                 } else {
@@ -752,16 +788,32 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
         }
         coordinator = RawCaptureCoordinator(
             onComplete = { image, result ->
-                mediaRepo.saveDng(image, characteristics, result, ::finish)
+                clearTimeout()
+                mediaRepo.saveDng(image, characteristics, result) { saved -> finish(saved) }
             },
-            onDiscardImage = { it.close() }
+            onDiscardImage = { it.close() },
+            onTimeout = { finish(saved = false, timedOut = true) }
         )
         rawCaptureCoordinator = coordinator
-        streamConfigurator.setSingleStreamListener { reader ->
-            reader.acquireNextImage()?.let(coordinator::submitImage)
+        rawCaptureTimeout = Runnable {
+            if (rawCaptureCoordinator === coordinator) coordinator.triggerTimeout()
+        }.also { mainHandler.postDelayed(it, 4000L) }
+        val listener = object : ImageReader.OnImageAvailableListener {
+            override fun onImageAvailable(reader: ImageReader) {
+                reader.acquireNextImage()?.let(coordinator::submitImage)
+            }
+        }
+        if (streamConfigurator.isSingleStreamRaw) {
+            streamConfigurator.setSingleStreamListener(listener)
+        } else {
+            cameraEngine.streamManager.setFormatImageListener(
+                android.graphics.ImageFormat.RAW_SENSOR,
+                backgroundHandler!!,
+                listener
+            )
         }
         cameraEngine.takePicture(
-            captureSurface = surface,
+            captureSurface = captureSurface,
             options = options,
             label = label,
             onStillCaptureCompleted = coordinator::submitResult,
@@ -774,6 +826,8 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
     }
 
     private fun cancelRawCapture() {
+        rawCaptureTimeout?.let(mainHandler::removeCallbacks)
+        rawCaptureTimeout = null
         rawCaptureCoordinator?.cancel()
         rawCaptureCoordinator = null
         rawCapturePending = false
