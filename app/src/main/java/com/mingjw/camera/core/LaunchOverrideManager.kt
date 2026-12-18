@@ -107,4 +107,12 @@ class LaunchOverrideManager {
         featureCombo = null
         videoSize = null
     }
+
+    fun applySaved(saved: SelectionPrefs.Saved) {
+        cameraId = saved.combo.cameraId
+        featureCombo = saved.combo
+        eisMode = saved.combo.stabilizationMode
+        hdrProfile = saved.combo.dynamicRangeProfile
+        videoSize = saved.videoSize
+    }
 }
