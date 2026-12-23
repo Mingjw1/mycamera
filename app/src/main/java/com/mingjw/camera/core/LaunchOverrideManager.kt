@@ -1,6 +1,7 @@
 package com.mingjw.camera.core
 
 import android.content.Intent
+import android.os.Build
 import android.hardware.camera2.CameraMetadata
 import android.graphics.ImageFormat
 import android.hardware.camera2.params.DynamicRangeProfiles
@@ -32,6 +33,10 @@ class LaunchOverrideManager {
     var burstCommand: CaptureTestCommand? = null
         private set
     var flash: Boolean = false
+        private set
+    var caseId: String? = null
+        private set
+    var captureFormat: Int = ImageFormat.JPEG
         private set
 
     /** Non-null only when the intent carried a parsable `combo_spec`; selects the feature-combination path. */
@@ -70,6 +75,16 @@ class LaunchOverrideManager {
             val vH = intent.getIntExtra("video_height", -1)
             videoSize = if (vW > 0 && vH > 0) Dim(vW, vH) else null
             flash = intent.getBooleanExtra("flash", false)
+            caseId = intent.getStringExtra("case_id")
+
+            val fmtStr = intent.getStringExtra("capture_format")?.lowercase()
+            captureFormat = when (fmtStr) {
+                "jpeg_r", "jpegr", "ultrahdr" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) 0x1005 else ImageFormat.JPEG
+                "heic", "heif" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) ImageFormat.HEIC else ImageFormat.JPEG
+                "raw" -> ImageFormat.RAW_SENSOR
+                "yuv" -> ImageFormat.YUV_420_888
+                else -> intent.getIntExtra("capture_format", ImageFormat.JPEG)
+            }
 
             val burstCount = intent.getIntExtra("burst_count", -1)
             burstCommand = if (burstCount > 0) {
@@ -83,7 +98,7 @@ class LaunchOverrideManager {
                         flashMode = if (intent.getBooleanExtra("burst_flash", flash)) ShotOptions.FlashMode.ALWAYS
                             else ShotOptions.FlashMode.OFF
                     ),
-                    tag = "AppBurst"
+                    tag = caseId?.takeIf { it.isNotBlank() } ?: "AppBurst"
                 )
             } else null
         }

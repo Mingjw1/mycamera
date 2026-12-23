@@ -56,6 +56,14 @@
             </intent-filter>
         </receiver>
 
+        <receiver
+            android:name=".core.CameraCapabilityReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.mingjw.camera.action.DUMP_CAPABILITIES" />
+            </intent-filter>
+        </receiver>
+
     </application>
 
 </manifest>

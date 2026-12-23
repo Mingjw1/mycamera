@@ -222,7 +222,7 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
     private fun previewTargetReady() = wantsSurfaceView() || textureView.isAvailable
 
     private fun openCamera(cameraId: String = currentCameraId) {
-        cameraEngine.openCamera(cameraId, launchManager.previewSize, launchManager.captureSize, launchManager.eisMode, launchManager.hdrProfile)
+        cameraEngine.openCamera(cameraId, launchManager.previewSize, launchManager.captureSize, launchManager.eisMode, launchManager.hdrProfile, launchManager.captureFormat)
     }
 
     /**
@@ -762,7 +762,8 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
                 Log.i(CaptureTestCommand.LOG_TAG, "still image ${image.width}x${image.height} format=${image.format} ts=${image.timestamp}")
                 val bytes = ImageUtils.imageToByteArray(image)
                 image.close()
-                mediaRepo.saveImage(bytes) { bitmap ->
+                val shotTag = Regex("""tag=([^\s]+)""").find(label)?.groupValues?.get(1)
+                mediaRepo.saveImage(bytes, shotTag) { bitmap ->
                     runOnUiThread {
                         showThumbnail(bitmap)
                         onSaved?.invoke()
@@ -779,7 +780,8 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
             val bytes = ImageUtils.imageToByteArray(image)
             image.close()
             
-            mediaRepo.saveImage(bytes) { bitmap ->
+            val shotTag = Regex("""tag=([^\s]+)""").find(label)?.groupValues?.get(1)
+                mediaRepo.saveImage(bytes, shotTag) { bitmap ->
                 runOnUiThread {
                     showThumbnail(bitmap)
                     onSaved?.invoke()
@@ -803,6 +805,7 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
             Toast.makeText(this, "RAW capture is not ready", Toast.LENGTH_SHORT).show()
             return false
         }
+        val rawFormat = options.resolveRawFormat(selectionPrefs.rawFormat)
 
         rawCapturePending = true
         runOnUiThread { btnShutter.isEnabled = false }
@@ -824,7 +827,8 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
                     Toast.makeText(this, "RAW capture timed out - restored", Toast.LENGTH_SHORT).show()
                 } else if (saved) {
                     onSaved?.invoke()
-                    Toast.makeText(this, "RAW DNG saved", Toast.LENGTH_SHORT).show()
+                    val message = if (rawFormat == RawFormat.DNG) "RAW DNG saved" else "HAL RAW saved"
+                    Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
                 } else {
                     Toast.makeText(this, "RAW capture failed", Toast.LENGTH_SHORT).show()
                 }
@@ -833,7 +837,7 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
         coordinator = RawCaptureCoordinator(
             onComplete = { image, result ->
                 clearTimeout()
-                mediaRepo.saveDng(image, characteristics, result) { saved -> finish(saved) }
+                mediaRepo.saveRaw(image, characteristics, result, rawFormat) { saved -> finish(saved) }
             },
             onDiscardImage = { it.close() },
             onTimeout = { finish(saved = false, timedOut = true) }

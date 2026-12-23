@@ -1,6 +1,7 @@
 package com.mingjw.camera.core
 
 import android.content.ContentValues
+import android.graphics.ImageFormat
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -18,11 +19,51 @@ import android.provider.MediaStore
 import android.util.Log
 import java.io.ByteArrayInputStream
 import java.io.File
+import java.io.OutputStream
+import java.nio.ByteBuffer
 
-internal object RawMediaSpec {
-    const val MIME_TYPE = "image/x-adobe-dng"
+private const val RAW_WRITE_CHUNK_SIZE = 64 * 1024
 
-    fun fileName(timestamp: Long): String = "RAW_${timestamp}.dng"
+internal fun writeRawBuffer(
+    buffer: ByteBuffer,
+    expectedSize: Long,
+    minimumDataSize: Long,
+    output: OutputStream
+): Long {
+    require(expectedSize >= 0L && minimumDataSize in 0L..expectedSize) {
+        "invalid RAW buffer size bounds"
+    }
+    buffer.rewind()
+    val availableSize = buffer.remaining().toLong()
+    require(availableSize in minimumDataSize..expectedSize) {
+        "RAW buffer has $availableSize bytes; expected at least $minimumDataSize and at most $expectedSize"
+    }
+    val chunk = ByteArray(RAW_WRITE_CHUNK_SIZE)
+    while (buffer.hasRemaining()) {
+        val count = minOf(buffer.remaining(), chunk.size)
+        buffer.get(chunk, 0, count)
+        output.write(chunk, 0, count)
+    }
+    val zeroPadding = ByteArray(RAW_WRITE_CHUNK_SIZE)
+    var paddingRemaining = expectedSize - availableSize
+    while (paddingRemaining > 0) {
+        val count = minOf(paddingRemaining, zeroPadding.size.toLong()).toInt()
+        output.write(zeroPadding, 0, count)
+        paddingRemaining -= count
+    }
+    return expectedSize
+}
+
+internal fun requireRawPublication(updatedRows: Int) {
+    check(updatedRows == 1) { "MediaStore did not publish RAW item (updated $updatedRows rows)" }
+}
+
+internal fun runRawCleanup(action: () -> Unit, onFailure: (Exception) -> Unit) {
+    try {
+        action()
+    } catch (e: Exception) {
+        onFailure(e)
+    }
 }
 
 /**
@@ -33,61 +74,49 @@ class MediaRepository(private val context: Context) {
     /**
      * Saves raw JPEG bytes to DCIM/MyCamera.
      */
-    fun saveImage(bytes: ByteArray, callback: (Bitmap) -> Unit) {
-        val filename = "IMG_${System.currentTimeMillis()}.jpg"
+    fun saveImage(bytes: ByteArray, tag: String? = null, format: Int = ImageFormat.JPEG, callback: (Bitmap) -> Unit) {
+        val ext = when (format) {
+            0x1005 -> "_hdr.jpg" // JPEG_R (Ultra HDR)
+            0x48454946 -> ".heic" // HEIC
+            ImageFormat.RAW_SENSOR -> ".dng"
+            ImageFormat.YUV_420_888 -> ".yuv"
+            else -> ".jpg"
+        }
+        val mime = when (format) {
+            0x48454946 -> "image/heic"
+            ImageFormat.RAW_SENSOR -> "image/x-adobe-dng"
+            else -> "image/jpeg"
+        }
+        val cleanTag = tag?.replace(Regex("[^a-zA-Z0-9_-]"), "_")?.takeIf { it.isNotBlank() }
+        val filename = if (cleanTag != null) "${cleanTag}_${System.currentTimeMillis()}$ext" else "IMG_${System.currentTimeMillis()}$ext"
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, filename)
-            put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
+            put(MediaStore.MediaColumns.MIME_TYPE, mime)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DCIM + "/MyCamera")
                 put(MediaStore.MediaColumns.IS_PENDING, 1)
             }
+        }
 
-            /**
-             * Saves a RAW_SENSOR image as a portable DNG using the matching capture result.
-             */
-            fun saveDng(
-                image: Image,
-                characteristics: CameraCharacteristics,
-                result: TotalCaptureResult,
-                callback: (Boolean) -> Unit
-            ) {
-                val filename = RawMediaSpec.fileName(System.currentTimeMillis())
-                val values = ContentValues().apply {
-                    put(MediaStore.MediaColumns.DISPLAY_NAME, filename)
-                    put(MediaStore.MediaColumns.MIME_TYPE, RawMediaSpec.MIME_TYPE)
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DCIM + "/MyCamera")
-                        put(MediaStore.MediaColumns.IS_PENDING, 1)
-                    }
-                }
+        // Export copy to app-specific external storage for reliable adb pull
+        val exportFile = try {
+            val exportDir = context.getExternalFilesDir("captures")
+            if (exportDir != null) {
+                exportDir.mkdirs()
+                val f = File(exportDir, filename)
+                f.writeBytes(bytes)
+                f
+            } else null
+        } catch (e: Exception) {
+            Log.w("MediaRepository", "Failed to write export copy to app files dir", e)
+            null
+        }
 
-                var uri: Uri? = null
-                var saved = false
-                try {
-                    uri = context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
-                        ?: throw IllegalStateException("no MediaStore entry for $filename")
-                    context.contentResolver.openOutputStream(uri)?.use { output ->
-                        DngCreator(characteristics, result).use { creator ->
-                            creator.writeImage(output, image)
-                        }
-                    } ?: throw IllegalStateException("cannot open output stream for $uri")
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        values.clear()
-                        values.put(MediaStore.MediaColumns.IS_PENDING, 0)
-                        context.contentResolver.update(uri, values, null, null)
-                    }
-                    saved = true
-                    Log.i(CaptureTestCommand.LOG_TAG, "raw image saved $filename uri=$uri")
-                } catch (e: Exception) {
-                    Log.e("MediaRepository", "RAW save failed", e)
-                    Log.e(CaptureTestCommand.LOG_TAG, "raw image save failed $filename: ${e.message}")
-                    uri?.let { context.contentResolver.delete(it, null, null) }
-                } finally {
-                    image.close()
-                    callback(saved)
-                }
-            }
+        val sha256 = try {
+            val digest = java.security.MessageDigest.getInstance("SHA-256")
+            digest.digest(bytes).joinToString("") { "%02x".format(it) }
+        } catch (e: Exception) {
+            ""
         }
 
         val uri = context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
@@ -105,13 +134,150 @@ class MediaRepository(private val context: Context) {
                     context.contentResolver.update(it, values, null, null)
                 }
                 Log.d("MediaRepository", "Image saved: $filename (${bytes.size} bytes)")
-                Log.i(CaptureTestCommand.LOG_TAG, "image saved $filename bytes=${bytes.size} uri=$it")
+                Log.i(CaptureTestCommand.LOG_TAG, "image saved $filename bytes=${bytes.size} sha256=$sha256 exportPath=${exportFile?.absolutePath ?: "none"} uri=$it")
 
                 callback(decodeThumbnail(bytes))
             } catch (e: Exception) {
                 Log.e("MediaRepository", "Image save failed", e)
                 Log.e(CaptureTestCommand.LOG_TAG, "image save failed $filename: ${e.message}")
             }
+        }
+    }
+
+    /**
+     * Saves a RAW_SENSOR image as a portable DNG using the matching capture result.
+     */
+    fun saveDng(
+        image: Image,
+        characteristics: CameraCharacteristics,
+        result: TotalCaptureResult,
+        callback: (Boolean) -> Unit
+    ) {
+        val filename = RawMediaSpec.fileName(System.currentTimeMillis())
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, filename)
+            put(MediaStore.MediaColumns.MIME_TYPE, RawMediaSpec.MIME_TYPE)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DCIM + "/MyCamera")
+                put(MediaStore.MediaColumns.IS_PENDING, 1)
+            }
+        }
+
+        var uri: Uri? = null
+        var saved = false
+        try {
+            uri = context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                ?: throw IllegalStateException("no MediaStore entry for $filename")
+            context.contentResolver.openOutputStream(uri)?.use { output ->
+                DngCreator(characteristics, result).use { creator ->
+                    creator.writeImage(output, image)
+                }
+            } ?: throw IllegalStateException("cannot open output stream for $uri")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                values.clear()
+                values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+                context.contentResolver.update(uri, values, null, null)
+            }
+            saved = true
+            Log.i(CaptureTestCommand.LOG_TAG, "raw image saved $filename uri=$uri")
+        } catch (e: Exception) {
+            Log.e("MediaRepository", "RAW save failed", e)
+            Log.e(CaptureTestCommand.LOG_TAG, "raw image save failed $filename: ${e.message}")
+            uri?.let { context.contentResolver.delete(it, null, null) }
+        } finally {
+            image.close()
+            callback(saved)
+        }
+    }
+
+    /**
+     * Saves the complete RAW_SENSOR plane buffer, including row-stride padding, to Documents/MyCamera.
+     */
+    fun saveRawBuffer(
+        image: Image,
+        characteristics: CameraCharacteristics,
+        callback: (Boolean) -> Unit
+    ) {
+        var uri: Uri? = null
+        var filename: String? = null
+        var saved = false
+        try {
+            val plane = image.planes.firstOrNull()
+                ?: throw IllegalArgumentException("RAW image has no planes")
+            filename = RawMediaSpec.rawFileName(
+                image.width,
+                image.height,
+                plane.rowStride,
+                RawMediaSpec.getCfaName(characteristics),
+                System.currentTimeMillis()
+            )
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, filename)
+                put(MediaStore.MediaColumns.MIME_TYPE, RawMediaSpec.RAW_MIME_TYPE)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    put(MediaStore.MediaColumns.RELATIVE_PATH, RawMediaSpec.RAW_RELATIVE_PATH)
+                    put(MediaStore.MediaColumns.IS_PENDING, 1)
+                } else {
+                    val directory = File(
+                        Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS),
+                        "MyCamera"
+                    )
+                    if (!directory.exists() && !directory.mkdirs()) {
+                        throw IllegalStateException("cannot create RAW output directory $directory")
+                    }
+                    put(MediaStore.MediaColumns.DATA, File(directory, filename).absolutePath)
+                }
+            }
+            uri = context.contentResolver.insert(MediaStore.Files.getContentUri("external"), values)
+                ?: throw IllegalStateException("no MediaStore entry for $filename")
+            context.contentResolver.openOutputStream(uri)?.use { output ->
+                val rowStride = plane.rowStride
+                val rowDataSize = image.width.toLong() * plane.pixelStride
+                val expectedSize = rowStride.toLong() * image.height
+                val minimumDataSize = (image.height - 1L) * rowStride + rowDataSize
+                writeRawBuffer(plane.buffer, expectedSize, minimumDataSize, output)
+            } ?: throw IllegalStateException("cannot open output stream for $uri")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val published = ContentValues().apply {
+                    put(MediaStore.MediaColumns.IS_PENDING, 0)
+                }
+                requireRawPublication(context.contentResolver.update(uri, published, null, null))
+            }
+            saved = true
+            Log.i(CaptureTestCommand.LOG_TAG, "HAL RAW saved $filename uri=$uri")
+        } catch (e: Exception) {
+            Log.e("MediaRepository", "HAL RAW save failed", e)
+            Log.e(CaptureTestCommand.LOG_TAG, "HAL RAW save failed ${filename ?: "<unknown>"}: ${e.message}")
+            uri?.let { failedUri ->
+                runRawCleanup(
+                    action = {
+                        val deletedRows = context.contentResolver.delete(failedUri, null, null)
+                        check(deletedRows == 1) { "MediaStore did not delete failed RAW item" }
+                    },
+                    onFailure = { cleanupError ->
+                        Log.e("MediaRepository", "HAL RAW cleanup failed for $failedUri", cleanupError)
+                    }
+                )
+            }
+        } finally {
+            try {
+                image.close()
+            } finally {
+                callback(saved)
+            }
+        }
+    }
+
+    fun saveRaw(
+        image: Image,
+        characteristics: CameraCharacteristics,
+        result: TotalCaptureResult,
+        format: RawFormat,
+        callback: (Boolean) -> Unit
+    ) {
+        when (format) {
+            RawFormat.RAW -> saveRawBuffer(image, characteristics, callback)
+            RawFormat.DNG -> saveDng(image, characteristics, result, callback)
         }
     }
 

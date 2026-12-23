@@ -3,6 +3,7 @@ package com.mingjw.camera.core
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
+import android.graphics.ImageFormat
 import android.content.pm.PackageManager
 import android.hardware.camera2.*
 import android.hardware.camera2.params.DynamicRangeProfiles
@@ -78,7 +79,8 @@ class CameraEngine(private val context: Context, private val backgroundHandler: 
         overridePreviewSize: Size? = null,
         overrideCaptureSize: Size? = null,
         eisMode: Int = CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF,
-        hdrProfile: Long = 1L
+        hdrProfile: Long = 1L,
+        overrideCaptureFormat: Int = ImageFormat.JPEG
     ) {
         try {
             val requestToken = ++openRequestToken
@@ -90,6 +92,7 @@ class CameraEngine(private val context: Context, private val backgroundHandler: 
             zoomController.updateCamera(characteristics)
             
             // Set override sizes before selecting optimal sizes
+            streamManager.setOverrideStreamFormat(overrideCaptureFormat)
             streamManager.setOverrideSizes(overridePreviewSize, overrideCaptureSize, null)
             streamManager.selectOptimalSizes(characteristics, 4.0/3.0) // Default 4:3
             

@@ -81,12 +81,13 @@ class StreamManager(private val context: Context?) {
         }
     }
 
-    private fun findOptimalSize(sizes: Array<Size>, ratio: Double, maxWidth: Int): Size {
+    private fun findOptimalSize(sizes: Array<Size>?, ratio: Double, maxWidth: Int): Size {
+        if (sizes.isNullOrEmpty()) return Size(1920, 1080)
         return sizes.filter { 
             val r = it.width.toDouble() / it.height.toDouble()
             Math.abs(r - ratio) < 0.1 || Math.abs((1.0/r) - ratio) < 0.1
         }.filter { it.width <= maxWidth }
-         .maxByOrNull { it.width * it.height } ?: sizes[0]
+         .maxByOrNull { it.width * it.height } ?: sizes.firstOrNull { it.width <= maxWidth } ?: sizes[0]
     }
 
     fun getPreviewSize() = previewSize
@@ -95,8 +96,9 @@ class StreamManager(private val context: Context?) {
 
     private var currentSurface: Surface? = null
 
-    fun setupImageReader(handler: Handler, format: Int = ImageFormat.JPEG, listener: ImageReader.OnImageAvailableListener): Surface {
-        if (imageReader == null) {
+    fun setupImageReader(handler: Handler, format: Int = overrideStreamFormat, listener: ImageReader.OnImageAvailableListener): Surface {
+        if (imageReader == null || imageReader!!.imageFormat != format) {
+            imageReader?.close()
             val size = captureSize ?: Size(1920, 1080)
             imageReader = ImageReader.newInstance(size.width, size.height, format, 2)
             currentSurface = imageReader!!.surface
@@ -114,7 +116,15 @@ class StreamManager(private val context: Context?) {
     // --- Feature-combination path: one reader per stream index, explicit size, released together ---
 
     /** Keyed by stream index so two STILL or two ANALYSIS streams in one combo never evict each other. */
-    private val streamReaders = sortedMapOf<Int, Pair<StreamRole, ImageReader>>()
+    private data class StreamReader(
+        val role: StreamRole,
+        val format: Int,
+        val reader: ImageReader,
+        val defaultHandler: Handler,
+        val defaultListener: ImageReader.OnImageAvailableListener
+    )
+
+    private val streamReaders = sortedMapOf<Int, StreamReader>()
     private val offscreenTextures = mutableListOf<SurfaceTexture>()
     private val offscreenSurfaces = mutableListOf<Surface>()
 
@@ -127,22 +137,37 @@ class StreamManager(private val context: Context?) {
         size: Size,
         listener: ImageReader.OnImageAvailableListener
     ): Surface {
-        streamReaders.remove(index)?.second?.close()
+        streamReaders.remove(index)?.reader?.close()
         val reader = ImageReader.newInstance(size.width, size.height, format, 3)
         reader.setOnImageAvailableListener(listener, handler)
-        streamReaders[index] = role to reader
+        streamReaders[index] = StreamReader(role, format, reader, handler, listener)
         return reader.surface
     }
 
     /** The lowest-index reader carrying [role]; this is the one takePicture targets. */
     private fun firstReaderFor(role: StreamRole): ImageReader? =
-        streamReaders.values.firstOrNull { it.first == role }?.second
+        streamReaders.values.firstOrNull { it.role == role }?.reader
+
+    private fun firstReaderForFormat(format: Int): StreamReader? =
+        streamReaders.values.firstOrNull { it.format == format }
 
     fun getRoleSurface(role: StreamRole): Surface? = firstReaderFor(role)?.surface
 
     /** Swap the listener without recreating the reader (the session keeps its Surface). */
     fun setRoleImageListener(role: StreamRole, handler: Handler, listener: ImageReader.OnImageAvailableListener) {
         firstReaderFor(role)?.setOnImageAvailableListener(listener, handler)
+    }
+
+    fun getFormatSurface(format: Int): Surface? = firstReaderForFormat(format)?.reader?.surface
+
+    fun setFormatImageListener(format: Int, handler: Handler, listener: ImageReader.OnImageAvailableListener) {
+        firstReaderForFormat(format)?.reader?.setOnImageAvailableListener(listener, handler)
+    }
+
+    fun restoreFormatImageListener(format: Int) {
+        firstReaderForFormat(format)?.let {
+            it.reader.setOnImageAvailableListener(it.defaultListener, it.defaultHandler)
+        }
     }
 
     /** A SurfaceTexture nobody draws; used for extra PREVIEW streams and as a fallback VIDEO target. */
@@ -159,7 +184,7 @@ class StreamManager(private val context: Context?) {
         imageReader = null
         mediaRecorder?.release()
         mediaRecorder = null
-        streamReaders.values.forEach { it.second.close() }
+        streamReaders.values.forEach { it.reader.close() }
         streamReaders.clear()
         offscreenSurfaces.forEach { it.release() }
         offscreenSurfaces.clear()
