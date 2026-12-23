@@ -39,6 +39,10 @@ app/src/main/java/com/mingjw/camera/
 | 路径 | 说明 |
 | --- | --- |
 | `MyCamera_PRD.md` | 设计文档 |
+| `test_all_cameras_capture.*` | 全摄像头、全尺寸、全格式（JPEG / JPEG_R / HEIC / RAW）自动化拍照与图像质检一键启动脚本 |
+| `tools/test_all_cameras_capture.py` | 自动化测试主程序：原生 Camera2 能力枚举、ADB 驱动拍照、照片拉取与三维专项质检 |
+| `tools/inspect_captured_photos.py` | 照片专项质检工具：提供图像解码完整性、卡死死图、色彩均值与信息熵详细报告 |
+| `tools/test_image_inspector.py` | 质检引擎单元测试（坏图、截断流、纯色死图、绿屏、粉屏等异常模型校验） |
 | `run_feature_combo.sh` | 通过 adb intent 直接以某个 combo 启动 |
 | `stress_test_*.sh/.bat`、`test_camera_switch.*`、`vts_rapid_session_stress.*` | 开关相机 / 切换 session 压力测试 |
 | `vts_stream_tester.py` | 读取设备 stream configuration，批量跑流组合 |
@@ -75,7 +79,44 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
    adb logcat -s LaunchOverrideManager CameraEngine StreamConfigurator SessionSupportQuery
    ```
 
-4. 运行单元测试：`./gradlew testDebugUnitTest`
+4. **全摄像头 & 全格式自动化拍照质检测试**：
+
+   基于 APK 的真实捕获链路，自动枚举设备所有底层逻辑与物理摄像头（如 0~6 号镜头），遍历所有支持的拍照尺寸并针对三种核心质量缺陷进行自动化质检：
+   - **花图 / 损坏检查**：PIL 标记段与 OpenCV 解码双重校验，捕获截断坏图（Truncated JPEG/HEIC）与文件损坏；
+   - **相机卡死 / 死图检查**：亮度方差检验（$std_y < 2.0$），自动检出全黑、全白死图、HAL 未流转帧或会话超时；
+   - **色彩异常检查**：定量统计 $R/G/B$ 均值与信息熵，精准识别 YUV 0 绿屏 Bug（$G$ 显著主导饱和）以及 UV 错位偏粉/偏紫异常。
+
+   **快速启动**：
+   ```bash
+   # Windows
+   .\test_all_cameras_capture.bat
+
+   # Linux / macOS
+   ./test_all_cameras_capture.sh
+   ```
+
+   **常用执行示例**：
+   ```bash
+   # 组合测试 JPEG 与 JPEG_R（Ultra HDR）格式，每种格式测前 3 个尺寸（快速冒烟）
+   python tools/test_all_cameras_capture.py --camera-ids 0,1 --formats jpeg,jpegr --max-sizes 3
+
+   # 专项排查 HEIC 格式是否存在厂商编码器卡死
+   python tools/test_all_cameras_capture.py --formats heic
+
+   # 仅查看所有摄像头和输出格式能力矩阵，不实际触发拍照
+   python tools/test_all_cameras_capture.py --dry-run
+
+   # 中断后继续执行剩余用例
+   python tools/test_all_cameras_capture.py --resume
+   ```
+
+   **照片专项质检与详细诊断**：
+   对已拉取保存到本地的照片（存放在 `test_output/run_*/captures/`），可随时运行专项质检工具输出包含每张照片 RGB 均值、方差及信息熵的诊断报告：
+   ```bash
+   python tools/inspect_captured_photos.py
+   ```
+
+5. 运行单元测试：`./gradlew testDebugUnitTest`
 
 #### 许可证
 

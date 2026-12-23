@@ -40,6 +40,10 @@ Other files:
 | Path | Purpose |
 | --- | --- |
 | `MyCamera_PRD.md` | Design document (Chinese) |
+| `test_all_cameras_capture.*` | One-click launcher for all-cameras, all-resolutions, and all-formats (JPEG/JPEG_R/HEIC/RAW) capture & quality inspection |
+| `tools/test_all_cameras_capture.py` | Automated test runner: native Camera2 manifest extraction, ADB capture driving, image pulling, and 3D quality diagnostics |
+| `tools/inspect_captured_photos.py` | Standalone photo inspection tool: reports decoding integrity, dead frames, channel means, and entropy |
+| `tools/test_image_inspector.py` | Quality inspection engine unit tests (corrupt files, blank frames, green/pink screen heuristics) |
 | `run_feature_combo.sh` | Launch directly into a combo via adb intent |
 | `stress_test_*.sh/.bat`, `test_camera_switch.*`, `vts_rapid_session_stress.*` | Open/close and session-switch stress tests |
 | `vts_stream_tester.py` | Reads the device's stream configurations and runs combos in bulk |
@@ -76,7 +80,44 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
    adb logcat -s LaunchOverrideManager CameraEngine StreamConfigurator SessionSupportQuery
    ```
 
-4. Unit tests: `./gradlew testDebugUnitTest`
+4. **All-Cameras & Multi-Format Automated Testing & Quality Inspection**:
+
+   Based on the APK's real capture pipeline, automatically discovers all underlying logical and physical cameras (e.g. cameras 0-6), iterates all supported still resolutions, and inspects each photo for three key defects:
+   - **Corruption & Decode Check**: Dual verification via PIL headers and OpenCV matrix decode, catching truncated files and bitstream corruption;
+   - **Camera Freeze & Dead Frame Check**: Variance check ($std_y < 2.0$), detecting solid black/white frames, stalled buffers, or session timeouts;
+   - **Color Anomaly Check**: Analyzes $R/G/B$ channel balance and entropy, accurately flagging YUV 0 green screen bugs and UV inversion (pink/magenta frames).
+
+   **Quick Start**:
+   ```bash
+   # Windows
+   .\test_all_cameras_capture.bat
+
+   # Linux / macOS
+   ./test_all_cameras_capture.sh
+   ```
+
+   **Common Examples**:
+   ```bash
+   # Test both JPEG and JPEG_R (Ultra HDR) formats, limiting to first 3 sizes (smoke test)
+   python tools/test_all_cameras_capture.py --camera-ids 0,1 --formats jpeg,jpegr --max-sizes 3
+
+   # Specially diagnose whether HEIC causes vendor encoder stalls/hangs
+   python tools/test_all_cameras_capture.py --formats heic
+
+   # Print camera capabilities and planned matrix without capturing
+   python tools/test_all_cameras_capture.py --dry-run
+
+   # Resume interrupted run
+   python tools/test_all_cameras_capture.py --resume
+   ```
+
+   **Detailed Image Inspection Tool**:
+   To analyze previously pulled photos (stored in `test_output/run_*/captures/`):
+   ```bash
+   python tools/inspect_captured_photos.py
+   ```
+
+5. Unit tests: `./gradlew testDebugUnitTest`
 
 #### License
 
