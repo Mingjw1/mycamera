@@ -561,6 +561,148 @@
                     android:textStyle="bold" />
             </LinearLayout>
 
+            <!-- All-Cameras & Formats Capture Sweep -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:background="@drawable/bg_test_card"
+                android:padding="16dp"
+                android:layout_marginBottom="14dp">
+
+                <TextView style="@style/TestCardTitle" android:text="05 · All-Cameras &amp; Formats Capture Sweep" />
+                <TextView style="@style/TestCardDesc" android:text="Embedded all-camera sweep across logical + physical cameras and their supported JPEG / RAW_SENSOR / JPEG_R / HEIC still formats, with on-device quality checks and a full compatibility matrix report." />
+
+                <TextView style="@style/TestParamLabel" android:text="Format Scope" />
+                <Spinner
+                    android:id="@+id/spinner_sweep_format_scope"
+                    style="@style/ComboSpinner" />
+
+                <TextView
+                    android:id="@+id/txt_sweep_status"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:text="Status: Ready"
+                    android:textColor="#AAAAAA"
+                    android:textSize="12sp"
+                    android:fontFamily="monospace" />
+
+                <ProgressBar
+                    android:id="@+id/progress_sweep"
+                    style="?android:attr/progressBarStyleHorizontal"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:max="100"
+                    android:progress="0"
+                    android:visibility="gone" />
+
+                <TextView
+                    android:id="@+id/txt_sweep_log"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:minHeight="88dp"
+                    android:background="@drawable/bg_log_panel"
+                    android:padding="10dp"
+                    android:text="Sweep log will appear here..."
+                    android:textColor="#B0BEC5"
+                    android:textSize="11sp"
+                    android:fontFamily="monospace"
+                    android:lineSpacingExtra="2dp" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="horizontal"
+                    android:layout_marginTop="10dp">
+
+                    <Button
+                        android:id="@+id/btn_start_sweep"
+                        android:layout_width="0dp"
+                        android:layout_weight="1"
+                        android:layout_height="42dp"
+                        android:text="▶ 开始全摄巡检"
+                        android:textColor="#FFFFFF"
+                        android:backgroundTint="#0277BD"
+                        android:textSize="12sp"
+                        android:textStyle="bold" />
+
+                    <Button
+                        android:id="@+id/btn_stop_sweep"
+                        android:layout_width="wrap_content"
+                        android:layout_height="42dp"
+                        android:layout_marginStart="8dp"
+                        android:text="■ 停止"
+                        android:textColor="#FFFFFF"
+                        android:backgroundTint="#B71C1C"
+                        android:textSize="12sp"
+                        android:textStyle="bold"
+                        android:enabled="false" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:id="@+id/sweep_report_bar"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:layout_marginTop="12dp"
+                    android:padding="12dp"
+                    android:background="@drawable/bg_report_pass"
+                    android:visibility="gone">
+
+                    <TextView
+                        android:id="@+id/txt_sweep_report_banner"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="✓ 巡检完成"
+                        android:textColor="#69F0AE"
+                        android:textSize="13sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/txt_sweep_report_path"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:text="Report path: —"
+                        android:textColor="#DDDDDD"
+                        android:textSize="11sp"
+                        android:fontFamily="monospace" />
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="horizontal"
+                        android:layout_marginTop="8dp">
+
+                        <Button
+                            android:id="@+id/btn_view_sweep_report"
+                            android:layout_width="0dp"
+                            android:layout_weight="1"
+                            android:layout_height="40dp"
+                            android:text="📄 一键查看"
+                            android:textColor="#FFFFFF"
+                            android:backgroundTint="#37474F"
+                            android:textSize="11sp"
+                            android:textStyle="bold" />
+
+                        <Button
+                            android:id="@+id/btn_share_sweep_report"
+                            android:layout_width="0dp"
+                            android:layout_weight="1"
+                            android:layout_height="40dp"
+                            android:layout_marginStart="8dp"
+                            android:text="📤 分享报告"
+                            android:textColor="#FFFFFF"
+                            android:backgroundTint="#00897B"
+                            android:textSize="11sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+                </LinearLayout>
+            </LinearLayout>
+
         </LinearLayout>
     </ScrollView>
 </LinearLayout>

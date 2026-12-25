@@ -83,6 +83,19 @@ class StressReportManager(
         val detail: String? = null
     )
 
+    data class CompatibilityMatrixRow(
+        val cameraId: String,
+        val cameraKind: String,
+        val format: String,
+        val width: Int,
+        val height: Int,
+        val status: String,
+        val elapsedMs: Long,
+        val fileBytes: Long = 0L,
+        val outputPath: String? = null,
+        val details: String? = null
+    )
+
     data class ReportSession(
         val testName: String,
         val timestamp: String,
@@ -92,6 +105,7 @@ class StressReportManager(
         val startedAtMillis: Long,
         val usedPublicStorage: Boolean,
         internal val cycles: MutableList<CycleRecord> = mutableListOf(),
+        internal val compatibilityRows: MutableList<CompatibilityMatrixRow> = mutableListOf(),
         internal var finished: Boolean = false,
         internal var cachedResult: ReportResult? = null,
         internal val lock: Any = Any()
@@ -121,6 +135,13 @@ class StressReportManager(
                 )
             }
         }
+
+        fun recordCompatibility(row: CompatibilityMatrixRow) {
+            synchronized(lock) {
+                if (finished) return
+                compatibilityRows.add(row)
+            }
+        }
     }
 
     data class ReportResult(
@@ -145,7 +166,8 @@ class StressReportManager(
         val status: String,
         val aborted: Boolean,
         val abortReason: String?,
-        val usedPublicStorage: Boolean
+        val usedPublicStorage: Boolean,
+        val compatibilityMatrix: List<CompatibilityMatrixRow> = emptyList()
     )
 
     /**
@@ -204,6 +226,11 @@ class StressReportManager(
         detail: String? = null
     ) {
         session.recordCycle(cycle, cameraId, elapsedMs, isSuccess, errorMsg, operation, detail)
+    }
+
+    /** Records one row of a full-camera/format compatibility matrix for sweep-style reports. */
+    fun recordCompatibility(session: ReportSession, row: CompatibilityMatrixRow) {
+        session.recordCompatibility(row)
     }
 
     /**
@@ -284,7 +311,8 @@ class StressReportManager(
                 status = status,
                 aborted = aborted,
                 abortReason = abortReason?.takeIf { it.isNotBlank() },
-                usedPublicStorage = session.usedPublicStorage
+                usedPublicStorage = session.usedPublicStorage,
+                compatibilityMatrix = session.compatibilityRows.toList()
             )
             reportJson.writeText(buildJson(result), Charsets.UTF_8)
             reportHtml.writeText(buildHtml(result), Charsets.UTF_8)
@@ -518,6 +546,24 @@ class StressReportManager(
             append("}")
         }
         if (result.cycles.isNotEmpty()) append("\n  ")
+        append("],\n")
+        append("  \"compatibilityMatrix\": [")
+        result.compatibilityMatrix.forEachIndexed { index, row ->
+            if (index > 0) append(",")
+            append("\n    {")
+            append("\"cameraId\": ").append(jsonString(row.cameraId)).append(", ")
+            append("\"cameraKind\": ").append(jsonString(row.cameraKind)).append(", ")
+            append("\"format\": ").append(jsonString(row.format)).append(", ")
+            append("\"width\": ").append(row.width).append(", ")
+            append("\"height\": ").append(row.height).append(", ")
+            append("\"status\": ").append(jsonString(row.status)).append(", ")
+            append("\"elapsedMs\": ").append(row.elapsedMs).append(", ")
+            append("\"fileBytes\": ").append(row.fileBytes).append(", ")
+            append("\"outputPath\": ").append(row.outputPath?.let(::jsonString) ?: "null").append(", ")
+            append("\"details\": ").append(row.details?.let(::jsonString) ?: "null")
+            append("}")
+        }
+        if (result.compatibilityMatrix.isNotEmpty()) append("\n  ")
         append("]\n")
         append("}\n")
     }
@@ -694,9 +740,11 @@ class StressReportManager(
             td { padding: 10px 12px; border-bottom: 1px solid rgba(38,54,74,.7); vertical-align: top; }
             tr:last-child td { border-bottom: 0; }
             tr.row-fail td { background: rgba(255,93,93,.055); }
+            tr.row-unsupported td { background: rgba(240,180,41,.055); }
             .pill { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 10px; font-weight: 800; letter-spacing: .05em; }
             .pill.pass { color: #062317; background: var(--green); }
             .pill.fail { color: #2c0707; background: var(--red); }
+            .pill.unsupported { color: #2a1a00; background: #f0b429; }
             .time-cell { min-width: 136px; font-variant-numeric: tabular-nums; }
             .bar { height: 5px; margin-top: 5px; border-radius: 99px; background: #223044; overflow: hidden; }
             .bar > span { display: block; height: 100%; border-radius: 99px; background: var(--green); }
@@ -777,6 +825,44 @@ class StressReportManager(
                 appendLine("  </div>")
             }
             appendLine("</section>")
+
+            if (result.compatibilityMatrix.isNotEmpty()) {
+                appendLine("<section class=\"section\">")
+                appendLine("  <h3>Full-Camera Compatibility Matrix</h3>")
+                appendLine("  <div class=\"table-wrap\">")
+                appendLine("    <table>")
+                appendLine("      <thead><tr><th>Camera</th><th>Type</th><th>Format</th><th>Resolution</th><th>Status</th><th>Elapsed</th><th>File Size</th><th>Output / Details</th></tr></thead>")
+                appendLine("      <tbody>")
+                for (row in result.compatibilityMatrix) {
+                    val rowClass = when (row.status.uppercase(Locale.US)) {
+                        "PASS" -> "row-pass"
+                        "FAIL" -> "row-fail"
+                        else -> "row-unsupported"
+                    }
+                    val pillClass = when (row.status.uppercase(Locale.US)) {
+                        "PASS" -> "pass"
+                        "FAIL" -> "fail"
+                        else -> "unsupported"
+                    }
+                    val resolution = if (row.width > 0 && row.height > 0) "${row.width}x${row.height}" else "—"
+                    val fileSize = if (row.fileBytes > 0L) formatBytes(row.fileBytes) else "—"
+                    val output = listOfNotNull(row.outputPath, row.details).joinToString(" · ").ifBlank { "—" }
+                    appendLine("        <tr class=\"$rowClass\">")
+                    appendLine("          <td>${htmlEscape(row.cameraId)}</td>")
+                    appendLine("          <td>${htmlEscape(row.cameraKind)}</td>")
+                    appendLine("          <td>${htmlEscape(row.format)}</td>")
+                    appendLine("          <td>${htmlEscape(resolution)}</td>")
+                    appendLine("          <td><span class=\"pill $pillClass\">${htmlEscape(row.status)}</span></td>")
+                    appendLine("          <td class=\"time-cell\">${row.elapsedMs} ms</td>")
+                    appendLine("          <td>${htmlEscape(fileSize)}</td>")
+                    appendLine("          <td class=\"detail\">${htmlEscape(output)}</td>")
+                    appendLine("        </tr>")
+                }
+                appendLine("      </tbody>")
+                appendLine("    </table>")
+                appendLine("  </div>")
+                appendLine("</section>")
+            }
 
             appendLine("<section class=\"section\">")
             appendLine("  <h3>Cycle Execution Timeline</h3>")
@@ -868,6 +954,14 @@ class StressReportManager(
     private fun formatMs(value: Double): String =
         String.format(Locale.US, "%.1f ms", value)
 
+    private fun formatBytes(bytes: Long): String = when {
+        bytes <= 0L -> "0 B"
+        bytes >= 1024L * 1024L * 1024L -> String.format(Locale.US, "%.2f GB", bytes / (1024.0 * 1024.0 * 1024.0))
+        bytes >= 1024L * 1024L -> String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
+        bytes >= 1024L -> String.format(Locale.US, "%.1f KB", bytes / 1024.0)
+        else -> "$bytes B"
+    }
+
     private fun formatDuration(ms: Long): String = when {
         ms < 1_000 -> "$ms ms"
         ms < 60_000 -> String.format(Locale.US, "%.1f s", ms / 1000.0)
@@ -916,6 +1010,16 @@ class StressReportManager(
             appendLine("Failures:")
             result.failures.forEach { failure ->
                 appendLine("  Cycle ${failure.cycle} [${failure.cameraId}] ${failure.elapsedMs} ms: ${failure.errorMsg ?: "Unknown error"}")
+            }
+        }
+        if (result.compatibilityMatrix.isNotEmpty()) {
+            appendLine()
+            appendLine("Compatibility Matrix:")
+            result.compatibilityMatrix.forEach { row ->
+                val resolution = if (row.width > 0 && row.height > 0) "${row.width}x${row.height}" else "-"
+                val fileSize = if (row.fileBytes > 0L) formatBytes(row.fileBytes) else "-"
+                val details = listOfNotNull(row.outputPath, row.details).joinToString(" | ").ifBlank { "-" }
+                appendLine("  [${row.cameraKind}] Cam ${row.cameraId} | ${row.format} | $resolution | ${row.status} | ${row.elapsedMs} ms | $fileSize | $details")
             }
         }
         appendLine()

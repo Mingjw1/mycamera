@@ -30,6 +30,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import com.mingjw.camera.core.SelectionPrefs
+import com.mingjw.camera.core.stress.AllCamerasSweepRunner
 import com.mingjw.camera.core.stress.CameraSwitchStressTester
 import com.mingjw.camera.core.stress.FlushStressCommand
 import com.mingjw.camera.core.stress.FlushStressCycleResult
@@ -62,6 +63,7 @@ class StressLabActivity : AppCompatActivity() {
         const val FAIL_TEXT_COLOR = 0xFFFF8A80.toInt()
         const val VTS_START_TINT = 0xFFD84315.toInt()
         const val SWITCH_START_TINT = 0xFF1565C0.toInt()
+        const val SWEEP_START_TINT = 0xFF0277BD.toInt()
         const val STOP_TINT = 0xFFB71C1C.toInt()
         val TIME_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss")
 
@@ -182,6 +184,25 @@ class StressLabActivity : AppCompatActivity() {
     private lateinit var txtBurstTarget: TextView
     private lateinit var btnRunBurst: Button
 
+    // All-cameras & formats capture sweep card
+    private lateinit var spinnerSweepFormatScope: Spinner
+    private lateinit var txtSweepStatus: TextView
+    private lateinit var progressSweep: ProgressBar
+    private lateinit var txtSweepLog: TextView
+    private lateinit var btnStartSweep: Button
+    private lateinit var btnStopSweep: Button
+    private lateinit var sweepReportBar: View
+    private lateinit var txtSweepReportBanner: TextView
+    private lateinit var txtSweepReportPath: TextView
+    private lateinit var btnViewSweepReport: Button
+    private lateinit var btnShareSweepReport: Button
+    private var sweepRunner: AllCamerasSweepRunner? = null
+    private var sweepActive = false
+    private var sweepStopRequested = false
+    private var lastSweepResult: StressReportManager.ReportResult? = null
+    private val sweepLogLock = Any()
+    private val sweepLogBuffer = ArrayDeque<String>()
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_stress_lab)
@@ -266,6 +287,18 @@ class StressLabActivity : AppCompatActivity() {
         switchWithRepeating = findViewById(R.id.switch_with_repeating)
         txtBurstTarget = findViewById(R.id.txt_burst_target)
         btnRunBurst = findViewById(R.id.btn_run_burst)
+
+        spinnerSweepFormatScope = findViewById(R.id.spinner_sweep_format_scope)
+        txtSweepStatus = findViewById(R.id.txt_sweep_status)
+        progressSweep = findViewById(R.id.progress_sweep)
+        txtSweepLog = findViewById(R.id.txt_sweep_log)
+        btnStartSweep = findViewById(R.id.btn_start_sweep)
+        btnStopSweep = findViewById(R.id.btn_stop_sweep)
+        sweepReportBar = findViewById(R.id.sweep_report_bar)
+        txtSweepReportBanner = findViewById(R.id.txt_sweep_report_banner)
+        txtSweepReportPath = findViewById(R.id.txt_sweep_report_path)
+        btnViewSweepReport = findViewById(R.id.btn_view_sweep_report)
+        btnShareSweepReport = findViewById(R.id.btn_share_sweep_report)
     }
 
     private fun setupListeners() {
@@ -275,6 +308,8 @@ class StressLabActivity : AppCompatActivity() {
         btnStartFlush.setOnClickListener { startFlushStressTest() }
         btnStopFlush.setOnClickListener { stopFlushStressTest() }
         btnRunBurst.setOnClickListener { launchBurstCaptureTest() }
+        btnStartSweep.setOnClickListener { startAllCamerasSweep() }
+        btnStopSweep.setOnClickListener { stopAllCamerasSweep() }
 
         btnViewVtsReport.setOnClickListener { lastVtsResult?.let { openReportDirectory(it) } }
         btnShareVtsReport.setOnClickListener { lastVtsResult?.let { shareReport(it) } }
@@ -282,6 +317,8 @@ class StressLabActivity : AppCompatActivity() {
         btnShareSwitchReport.setOnClickListener { lastSwitchResult?.let { shareReport(it) } }
         btnViewFlushReport.setOnClickListener { lastFlushResult?.let { openReportDirectory(it) } }
         btnShareFlushReport.setOnClickListener { lastFlushResult?.let { shareReport(it) } }
+        btnViewSweepReport.setOnClickListener { lastSweepResult?.let { openSweepReport(it) } }
+        btnShareSweepReport.setOnClickListener { lastSweepResult?.let { shareReport(it) } }
     }
 
     private fun setupCardTestOptions() {
@@ -321,6 +358,11 @@ class StressLabActivity : AppCompatActivity() {
         spinnerBurstCount.setSelection(2)
         spinnerBurstInterval.adapter = adapterOf(listOf("0ms (Immediate Burst)", "100ms", "200ms", "500ms", "1000ms"))
         spinnerBurstInterval.setSelection(2)
+
+        spinnerSweepFormatScope.adapter = adapterOf(
+            AllCamerasSweepRunner.SweepFormatScope.values().map { it.label }
+        )
+        spinnerSweepFormatScope.setSelection(0)
     }
 
     private fun applyFlushPreset(position: Int) {
@@ -348,6 +390,7 @@ class StressLabActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         if (!vtsActive) progressVts.visibility = View.GONE
+        if (!sweepActive) progressSweep.visibility = View.GONE
         updateBurstTarget()
     }
 
@@ -356,9 +399,12 @@ class StressLabActivity : AppCompatActivity() {
         switchActive = false
         vtsActive = false
         flushActive = false
+        sweepActive = false
         switchStressTester?.stop()
         vtsRunner?.stop("Activity destroyed")
         flushHost?.stop("Activity destroyed")
+        sweepRunner?.stop("Activity destroyed")
+        sweepRunner = null
         submitAbortedReportForDestroy(switchReportSession, "Activity destroyed")
         submitAbortedReportForDestroy(vtsReportSession, "Activity destroyed")
         submitAbortedReportForDestroy(flushReportSession, "Activity destroyed")
@@ -542,13 +588,15 @@ class StressLabActivity : AppCompatActivity() {
     }
 
     private fun updateCardControls() {
-        val busy = vtsActive || switchActive || flushActive
+        val busy = vtsActive || switchActive || flushActive || sweepActive
         btnRunBurst.isEnabled = !busy
         btnLaunchVtsActivity.isEnabled = !busy
-        btnStartVts.isEnabled = !switchActive && !flushActive
-        btnStartSwitchStress.isEnabled = !vtsActive && !flushActive
-        btnStartFlush.isEnabled = !vtsActive && !switchActive && !flushActive
+        btnStartVts.isEnabled = !switchActive && !flushActive && !sweepActive
+        btnStartSwitchStress.isEnabled = !vtsActive && !flushActive && !sweepActive
+        btnStartFlush.isEnabled = !vtsActive && !switchActive && !sweepActive
         btnStopFlush.isEnabled = flushActive
+        btnStartSweep.isEnabled = !busy
+        btnStopSweep.isEnabled = sweepActive
     }
 
     // ---------- VTS Rapid Session Stress ----------
@@ -561,6 +609,7 @@ class StressLabActivity : AppCompatActivity() {
             txtVtsStatus.text = "Status: Stopping VTS session stress..."
             return
         }
+        if (switchActive || flushActive || sweepActive) return
         if (cameraIds.isEmpty()) {
             Toast.makeText(this, "Camera list is not ready yet.", Toast.LENGTH_SHORT).show()
             return
@@ -728,6 +777,7 @@ class StressLabActivity : AppCompatActivity() {
             txtSwitchStats.text = "${txtSwitchStats.text} · [STOPPING...]"
             return
         }
+        if (vtsActive || flushActive || sweepActive) return
         if (cameraIds.isEmpty()) {
             Toast.makeText(this, "Camera list is not ready yet.", Toast.LENGTH_SHORT).show()
             return
@@ -903,7 +953,7 @@ class StressLabActivity : AppCompatActivity() {
     // ---------- HAL Flush & In-flight Stress ----------
 
     private fun startFlushStressTest() {
-        if (flushActive) return
+        if (flushActive || vtsActive || switchActive || sweepActive) return
         if (cameraIds.isEmpty()) {
             Toast.makeText(this, "Camera list is not ready yet.", Toast.LENGTH_SHORT).show()
             return
@@ -1100,10 +1150,160 @@ class StressLabActivity : AppCompatActivity() {
         }
     }
 
+    // ---------- All-cameras & formats capture sweep ----------
+
+    private fun startAllCamerasSweep() {
+        if (sweepActive || vtsActive || switchActive || flushActive) return
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.CAMERA), REQUEST_PERMISSIONS)
+            Toast.makeText(this, "Camera permission is required for the all-camera sweep.", Toast.LENGTH_LONG).show()
+            return
+        }
+        val scope = AllCamerasSweepRunner.SweepFormatScope.values()
+            .getOrElse(spinnerSweepFormatScope.selectedItemPosition) { AllCamerasSweepRunner.SweepFormatScope.ALL }
+
+        sweepActive = true
+        sweepStopRequested = false
+        lastSweepResult = null
+        acquireWakeLockForTest()
+        hideReportBar(sweepReportBar)
+        resetSweepLog()
+        btnStartSweep.text = "⏳ 巡检中..."
+        btnStartSweep.backgroundTintList = ColorStateList.valueOf(STOP_TINT)
+        progressSweep.visibility = View.VISIBLE
+        progressSweep.isIndeterminate = true
+        progressSweep.max = 100
+        progressSweep.progress = 0
+        txtSweepStatus.text = "Status: Enumerating cameras and formats (${scope.label})..."
+        appendSweepLog("Starting all-camera sweep · ${scope.label}")
+        updateCardControls()
+
+        val runner = AllCamerasSweepRunner(
+            cameraManager = cameraManager,
+            reportManager = reportManager,
+            callback = object : AllCamerasSweepRunner.Callback {
+                override fun onPrepared(cameras: List<AllCamerasSweepRunner.SweepCameraTarget>, total: Int) {
+                    ui.post {
+                        if (!sweepActive || destroyed) return@post
+                        progressSweep.isIndeterminate = false
+                        progressSweep.max = total.coerceAtLeast(1)
+                        progressSweep.progress = 0
+                        txtSweepStatus.text = "Status: Planned $total combinations across ${cameras.size} camera(s)"
+                        appendSweepLog("Plan: ${cameras.size} camera(s) × selected formats = $total combinations")
+                    }
+                }
+
+                override fun onProgress(current: Int, total: Int, item: AllCamerasSweepRunner.SweepItemResult) {
+                    ui.post {
+                        if (!sweepActive || destroyed) return@post
+                        progressSweep.isIndeterminate = false
+                        progressSweep.max = total.coerceAtLeast(1)
+                        progressSweep.progress = current.coerceIn(0, progressSweep.max)
+                        val line = item.progressLine(total)
+                        txtSweepStatus.text = "Status: $line"
+                        appendSweepLog(line)
+                    }
+                }
+
+                override fun onComplete(summary: AllCamerasSweepRunner.SweepSummaryResult) {
+                    ui.post { handleSweepFinished(summary) }
+                }
+            }
+        )
+        sweepRunner = runner
+        try {
+            runner.start(
+                AllCamerasSweepRunner.Config(
+                    formatScope = scope,
+                    openTimeoutMs = 8_000L,
+                    sessionTimeoutMs = 8_000L,
+                    captureTimeoutMs = 12_000L,
+                    delayBetweenItemsMs = 120L
+                )
+            )
+        } catch (t: Throwable) {
+            handleSweepFinished(
+                AllCamerasSweepRunner.SweepSummaryResult(
+                    items = emptyList(),
+                    aborted = true,
+                    abortReason = null,
+                    setupError = "${t.javaClass.simpleName}: ${t.message ?: "failed to start"}",
+                    report = null
+                )
+            )
+        }
+    }
+
+    private fun stopAllCamerasSweep() {
+        if (!sweepActive) return
+        sweepStopRequested = true
+        sweepRunner?.stop("Manually stopped")
+        btnStopSweep.isEnabled = false
+        txtSweepStatus.text = "Status: Stopping all-camera sweep..."
+        appendSweepLog("Stop requested")
+    }
+
+    private fun handleSweepFinished(summary: AllCamerasSweepRunner.SweepSummaryResult) {
+        if (!sweepActive) return
+        sweepActive = false
+        sweepRunner = null
+        sweepStopRequested = false
+        releaseWakeLockForTest()
+        btnStartSweep.text = "▶ 开始全摄巡检"
+        btnStartSweep.backgroundTintList = ColorStateList.valueOf(SWEEP_START_TINT)
+        progressSweep.visibility = View.GONE
+        updateCardControls()
+
+        val summaryLine = summary.summaryLine()
+        txtSweepStatus.text = "Status: $summaryLine"
+        appendSweepLog(summaryLine)
+        summary.setupError?.let { appendSweepLog("Setup error: $it") }
+
+        val report = summary.report
+        if (report != null) {
+            lastSweepResult = report
+            showReportBar(sweepReportBar, txtSweepReportBanner, txtSweepReportPath, report, "All-cameras sweep")
+        } else {
+            Toast.makeText(
+                this,
+                "All-cameras sweep failed: ${summary.setupError ?: summary.abortReason ?: "unknown error"}",
+                Toast.LENGTH_LONG
+            ).show()
+        }
+    }
+
+    private fun openSweepReport(result: StressReportManager.ReportResult) {
+        try {
+            startActivity(reportManager.createOpenHtmlIntent(this, result))
+        } catch (_: Throwable) {
+            openReportDirectory(result)
+        }
+    }
+
+    private fun resetSweepLog() {
+        val initial = "Sweep log will appear here..."
+        synchronized(sweepLogLock) {
+            sweepLogBuffer.clear()
+            sweepLogBuffer.addLast(initial)
+            if (::txtSweepLog.isInitialized) txtSweepLog.text = initial
+        }
+    }
+
+    private fun appendSweepLog(message: String) {
+        val line = "[${LocalTime.now().format(TIME_FORMATTER)}] $message"
+        synchronized(sweepLogLock) {
+            sweepLogBuffer.addLast(line)
+            while (sweepLogBuffer.size > 12) sweepLogBuffer.removeFirst()
+            if (::txtSweepLog.isInitialized) {
+                txtSweepLog.text = sweepLogBuffer.joinToString("\n")
+            }
+        }
+    }
+
     // ---------- Burst capture test ----------
 
     private fun launchBurstCaptureTest() {
-        if (vtsActive || switchActive || flushActive) return
+        if (vtsActive || switchActive || flushActive || sweepActive) return
         val cameraId = cameraIds.getOrNull(spinnerCameraId.selectedItemPosition) ?: "0"
         val isVideoSnapshot = (spinnerCaptureTemplate.selectedItemPosition == 1)
         val count = when (spinnerBurstCount.selectedItemPosition) {

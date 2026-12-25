@@ -63,6 +63,7 @@ class PhysicalMultiCameraActivity : AppCompatActivity() {
 
     // UI elements
     private lateinit var spinnerBaseCamera: Spinner
+    private lateinit var txtEmptyMultiCameraWarning: TextView
     private lateinit var txtCameraStatusBadge: TextView
     private lateinit var texturePreview: TextureView
     private lateinit var txtActivePhysicalLens: TextView
@@ -90,6 +91,8 @@ class PhysicalMultiCameraActivity : AppCompatActivity() {
 
     private var currentLogicalId: String = "0"
     private var logicalInfo: LogicalCameraInfo? = null
+    private var eligibleMultiCameraOptions: List<PhysicalCameraDiscovery.LogicalMultiCameraOption> = emptyList()
+    private var hasEligibleMultiCamera: Boolean = false
     private var cameraDevice: CameraDevice? = null
     private var captureSession: CameraCaptureSession? = null
     private var previewRequestBuilder: CaptureRequest.Builder? = null
@@ -169,6 +172,7 @@ class PhysicalMultiCameraActivity : AppCompatActivity() {
     private fun initViews() {
         findViewById<ImageButton>(R.id.btn_back).setOnClickListener { finish() }
         spinnerBaseCamera = findViewById(R.id.spinner_base_camera)
+        txtEmptyMultiCameraWarning = findViewById(R.id.txt_multi_camera_empty_warning)
         txtCameraStatusBadge = findViewById(R.id.txt_camera_status_badge)
         texturePreview = findViewById(R.id.texture_preview)
         txtActivePhysicalLens = findViewById(R.id.txt_active_physical_lens)
@@ -241,16 +245,34 @@ class PhysicalMultiCameraActivity : AppCompatActivity() {
     // ---------- Camera Enumeration & Target Population ----------
 
     private fun loadCameraList(initialId: String) {
-        val ids = cameraManager.cameraIdList.toList()
-        val adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, ids.map { "Camera ID $it" })
-        spinnerBaseCamera.adapter = adapter
+        val options = try {
+            PhysicalCameraDiscovery.findLogicalMultiCameraOptions(cameraManager)
+        } catch (t: Throwable) {
+            Log.w(TAG, "Failed to enumerate logical multi-camera options", t)
+            emptyList()
+        }
+        eligibleMultiCameraOptions = options
 
-        val initialIdx = ids.indexOf(initialId).coerceAtLeast(0)
+        if (options.isEmpty()) {
+            showEmptyMultiCameraState()
+            return
+        }
+
+        hasEligibleMultiCamera = true
+        txtEmptyMultiCameraWarning.visibility = View.GONE
+        spinnerBaseCamera.isEnabled = true
+        setMultiCameraControlsEnabled(true)
+
+        val ids = options.map { it.cameraId }
+        val labels = options.map { it.displayName }
+        spinnerBaseCamera.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, labels)
+
+        val initialIdx = ids.indexOf(initialId).takeIf { it >= 0 } ?: 0
         spinnerBaseCamera.setSelection(initialIdx)
 
         spinnerBaseCamera.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
-                val selectedId = ids[position]
+                val selectedId = ids.getOrNull(position) ?: return
                 if (selectedId != currentLogicalId) {
                     currentLogicalId = selectedId
                     switchLogicalCamera(selectedId)
@@ -259,11 +281,52 @@ class PhysicalMultiCameraActivity : AppCompatActivity() {
             override fun onNothingSelected(parent: AdapterView<*>?) {}
         }
 
-        currentLogicalId = ids.getOrNull(initialIdx) ?: "0"
+        currentLogicalId = ids[initialIdx]
         switchLogicalCamera(currentLogicalId)
     }
 
+    private fun showEmptyMultiCameraState() {
+        hasEligibleMultiCamera = false
+        logicalInfo = null
+        currentLogicalId = ""
+        closeCamera()
+
+        spinnerBaseCamera.adapter = ArrayAdapter(
+            this,
+            android.R.layout.simple_spinner_dropdown_item,
+            listOf("No Logical Multi-Camera")
+        )
+        spinnerBaseCamera.isEnabled = false
+        txtEmptyMultiCameraWarning.text =
+            "⚠ 当前设备 HAL 未声明 LOGICAL_MULTI_CAMERA 能力（或未暴露物理子摄），物理多摄测试与 Session 配置已禁用。"
+        txtEmptyMultiCameraWarning.visibility = View.VISIBLE
+        txtCameraStatusBadge.text = "✕ NO LOGICAL MULTI-CAMERA"
+        txtCameraStatusBadge.setTextColor(0xFFFF5252.toInt())
+        rgCaptureTargets.removeAllViews()
+        txtCaptureSummary.text = "当前设备不支持逻辑多摄流；已禁用拍照与会话配置，避免向单摄下发物理流导致 HAL Crash。"
+        txtCaptureSummary.setTextColor(0xFFFFB300.toInt())
+        setMultiCameraControlsEnabled(false)
+        log("No eligible LOGICAL_MULTI_CAMERA camera with physical IDs found. Physical capture disabled.")
+    }
+
+    private fun setMultiCameraControlsEnabled(enabled: Boolean) {
+        btnTakePicture.isEnabled = enabled
+        spinnerStillResolution.isEnabled = enabled
+        rgCaptureTargets.isEnabled = enabled
+        for (i in 0 until rgCaptureTargets.childCount) {
+            rgCaptureTargets.getChildAt(i).isEnabled = enabled
+        }
+        seekZoom.isEnabled = enabled
+        btnQuickZoom1.isEnabled = enabled
+        btnQuickZoom2.isEnabled = enabled
+        btnQuickZoom3.isEnabled = enabled
+    }
+
     private fun switchLogicalCamera(cameraId: String) {
+        if (eligibleMultiCameraOptions.none { it.cameraId == cameraId }) {
+            showEmptyMultiCameraState()
+            return
+        }
         log("Inspecting Camera ID $cameraId...")
         val info = PhysicalCameraDiscovery.queryCamera(cameraManager, cameraId)
         logicalInfo = info
@@ -293,11 +356,11 @@ class PhysicalMultiCameraActivity : AppCompatActivity() {
 
         // Update status badge
         if (info.isLogicalMultiCamera) {
-            txtCameraStatusBadge.text = "�?LOGICAL MULTI-CAM (${info.physicalCameras.size} Physicals: ${info.physicalCameras.joinToString { it.id }})"
+            txtCameraStatusBadge.text = "✓ LOGICAL MULTI-CAM (${info.physicalCameras.size} Physicals: [${info.physicalCameras.joinToString(", ") { it.id }}])"
             txtCameraStatusBadge.setTextColor(0xFF00E676.toInt())
             log("Camera $cameraId is LOGICAL. Physical sub-cameras: ${info.physicalCameras.map { it.displayName }}")
         } else {
-            txtCameraStatusBadge.text = "�?STANDALONE SENSOR (Not a logical multi-camera)"
+            txtCameraStatusBadge.text = "✕ STANDALONE SENSOR (Not a logical multi-camera)"
             txtCameraStatusBadge.setTextColor(0xFFFFB300.toInt())
             log("Camera $cameraId is NOT a logical multi-camera. Only standard capture supported.")
         }
@@ -397,6 +460,7 @@ class PhysicalMultiCameraActivity : AppCompatActivity() {
 
     private fun reopenCameraAndSession() {
         closeCamera()
+        if (!hasEligibleMultiCamera || currentLogicalId.isBlank()) return
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
             ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.CAMERA), PERMISSIONS_REQUEST_CODE)
             return
@@ -407,6 +471,7 @@ class PhysicalMultiCameraActivity : AppCompatActivity() {
     @SuppressLint("MissingPermission")
     private fun openCamera() {
         val handler = backgroundHandler ?: return
+        if (!hasEligibleMultiCamera || currentLogicalId.isBlank()) return
         log("Opening camera $currentLogicalId...")
         try {
             apiLog("CameraManager.openCamera(cameraId=$currentLogicalId)")
@@ -656,7 +721,7 @@ class PhysicalMultiCameraActivity : AppCompatActivity() {
         } catch (e: Exception) {
             apiLog("CameraDevice.createCaptureRequest() threw ${e.javaClass.simpleName}: ${e.message}")
             log("Failed to create capture request: ${e.message}")
-            btnTakePicture.isEnabled = true
+            btnTakePicture.isEnabled = hasEligibleMultiCamera
             return
         }
 
@@ -671,7 +736,7 @@ class PhysicalMultiCameraActivity : AppCompatActivity() {
                 val reader = activeImageReaders["logical"]
                 if (reader == null) {
                     log("Error: Logical ImageReader not configured!")
-                    btnTakePicture.isEnabled = true
+                    btnTakePicture.isEnabled = hasEligibleMultiCamera
                     return
                 }
                 builder.addTarget(reader.surface)
@@ -682,7 +747,7 @@ class PhysicalMultiCameraActivity : AppCompatActivity() {
                     ?: run {
                         val errorMsg = "Physical ImageReader for ID $targetPhysId not configured!"
                         log("Error: $errorMsg")
-                        btnTakePicture.isEnabled = true
+                        btnTakePicture.isEnabled = hasEligibleMultiCamera
                         return
                     }
                 builder.addTarget(reader.surface)
@@ -723,7 +788,7 @@ class PhysicalMultiCameraActivity : AppCompatActivity() {
             }
             val exifByStream = pendingExif
             pendingReport = null
-            btnTakePicture.isEnabled = true
+            btnTakePicture.isEnabled = hasEligibleMultiCamera
             updateReportUI(report.copy(images = images))
 
             handler.post {
@@ -785,20 +850,33 @@ class PhysicalMultiCameraActivity : AppCompatActivity() {
                 override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
                     val latencyMs = SystemClock.elapsedRealtime() - startTimeMs
                     val previewActiveId = result.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID)
-                    val physicalTrace = result.physicalCameraTotalResults.map { (id, r) ->
+                    val physResults = physicalCaptureResults(result)
+                    val physicalTrace = physResults.map { (id, r) ->
                         "$id{exposure=${r.get(CaptureResult.SENSOR_EXPOSURE_TIME)}, iso=${r.get(CaptureResult.SENSOR_SENSITIVITY)}, " +
                             "focal=${r.get(CaptureResult.LENS_FOCAL_LENGTH)}, timestamp=${r.get(CaptureResult.SENSOR_TIMESTAMP)}}"
                     }
                     apiLog("CaptureCallback.onCaptureCompleted(frameNumber=${result.frameNumber}, sequenceId=${result.sequenceId}, " +
-                        "LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID=$previewActiveId, physicalCameraTotalResults=$physicalTrace)")
+                        "LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID=$previewActiveId, physicalCameraResults=$physicalTrace)")
                     log("Capture COMPLETED in ${latencyMs}ms!")
                     log(" -> Target Stream: $selectedTarget")
                     log(" -> Preview Logical Stream Active Sensor: ID ${previewActiveId ?: "$currentLogicalId (Primary)"}")
 
-                    // Extract physical metadata from physicalCameraTotalResults
+                    // Extract physical metadata from TotalCaptureResult.physicalCameraResults
                     val physicalMetaMap = mutableMapOf<String, PhysicalLensMetadata>()
-                    val physResults = result.physicalCameraTotalResults
-                    log(" -> Physical Results returned in TotalCaptureResult: ${physResults.keys}")
+                    val selectedPhysicalId = (selectedTarget as? PhysicalCaptureTarget.SinglePhysical)?.physicalCameraId
+                    val selectedPhysicalResult = selectedPhysicalId?.let { physResults[it] }
+                    if (selectedPhysicalId != null) {
+                        val detail = if (selectedPhysicalResult == null) {
+                            "<missing>"
+                        } else {
+                            "{exposure=${selectedPhysicalResult.get(CaptureResult.SENSOR_EXPOSURE_TIME)}, " +
+                                "iso=${selectedPhysicalResult.get(CaptureResult.SENSOR_SENSITIVITY)}, " +
+                                "focal=${selectedPhysicalResult.get(CaptureResult.LENS_FOCAL_LENGTH)}, " +
+                                "aperture=${selectedPhysicalResult.get(CaptureResult.LENS_APERTURE)}}"
+                        }
+                        apiLog("TotalCaptureResult.physicalCameraResults[physicalCameraId=$selectedPhysicalId]=$detail")
+                    }
+                    log(" -> Physical Results returned in TotalCaptureResult.physicalCameraResults: ${physResults.keys}")
 
                     for ((physId, physRes) in physResults) {
                         val expTime = physRes.get(CaptureResult.SENSOR_EXPOSURE_TIME)
@@ -907,7 +985,7 @@ class PhysicalMultiCameraActivity : AppCompatActivity() {
     }
 
     private fun showCaptureError(errorMsg: String) {
-        btnTakePicture.isEnabled = true
+        btnTakePicture.isEnabled = hasEligibleMultiCamera
         txtCaptureSummary.text = errorMsg
         txtCaptureSummary.setTextColor(0xFFFF5252.toInt())
         if (isFinishing || isDestroyed) return
@@ -923,6 +1001,10 @@ class PhysicalMultiCameraActivity : AppCompatActivity() {
         previewSurface -> "preview"
         else -> activeImageReaders.entries.firstOrNull { it.value.surface == surface }?.key ?: "unknown"
     }
+
+    @Suppress("DEPRECATION")
+    private fun physicalCaptureResults(result: TotalCaptureResult): Map<String, CaptureResult> =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) result.physicalCameraResults else emptyMap()
 
     private fun describeFailure(failure: CaptureFailure): String {
         val physicalId = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) failure.physicalCameraId else null
