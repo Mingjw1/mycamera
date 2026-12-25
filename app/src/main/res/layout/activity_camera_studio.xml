@@ -1,0 +1,196 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical"
+    android:background="#121212">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:paddingHorizontal="16dp"
+        android:paddingTop="12dp"
+        android:paddingBottom="8dp">
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="📷 Camera Studio"
+            android:textColor="#FFFFFF"
+            android:textSize="22sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Independent Photo / Video configuration · launch straight into the target mode"
+            android:textColor="#00E676"
+            android:textSize="11sp"
+            android:fontFamily="monospace" />
+    </LinearLayout>
+
+    <!-- Mode tabs -->
+    <LinearLayout
+        android:id="@+id/studio_tabs"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        android:paddingHorizontal="16dp"
+        android:layout_marginBottom="8dp">
+
+        <TextView
+            android:id="@+id/tab_photo"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:layout_marginEnd="4dp"
+            android:gravity="center"
+            android:paddingVertical="12dp"
+            android:text="📷 拍照模式 (Photo)"
+            android:textColor="#FFCC00"
+            android:textSize="14sp"
+            android:textStyle="bold"
+            android:background="#2E2E2E" />
+
+        <TextView
+            android:id="@+id/tab_video"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:layout_marginStart="4dp"
+            android:gravity="center"
+            android:paddingVertical="12dp"
+            android:text="🎥 录像模式 (Video)"
+            android:textColor="#AAAAAA"
+            android:textSize="14sp"
+            android:background="#1A1A1A" />
+    </LinearLayout>
+
+    <ScrollView
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:fillViewport="true">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:padding="16dp">
+
+            <!-- Photo panel -->
+            <LinearLayout
+                android:id="@+id/panel_photo"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:background="@drawable/bg_test_card"
+                android:padding="16dp"
+                android:layout_marginBottom="14dp">
+
+                <TextView style="@style/TestCardTitle" android:text="📷 Photo Studio · 拍照配置" />
+                <TextView style="@style/TestCardDesc" android:text="Still-only parameters: preview aspect ratio, capture format, output resolution and flash. Launches MainActivity with target_mode=PHOTO." />
+
+                <TextView style="@style/TestParamLabel" android:text="Camera ID" />
+                <Spinner android:id="@+id/spinner_studio_photo_camera" style="@style/ComboSpinner" />
+
+                <TextView style="@style/TestParamLabel" android:text="Preview resolution (4:3 / 16:9)" />
+                <Spinner android:id="@+id/spinner_studio_preview_size" style="@style/ComboSpinner" />
+
+                <TextView style="@style/TestParamLabel" android:text="Photo format" />
+                <Spinner android:id="@+id/spinner_studio_photo_format" style="@style/ComboSpinner" />
+
+                <TextView style="@style/TestParamLabel" android:text="Photo output resolution" />
+                <Spinner android:id="@+id/spinner_studio_photo_size" style="@style/ComboSpinner" />
+
+                <Switch
+                    android:id="@+id/switch_studio_flash"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:text="⚡ Enable Flash (开启闪光灯)"
+                    android:textColor="#FFFFFF"
+                    android:textSize="13sp" />
+
+                <TextView
+                    android:id="@+id/txt_studio_photo_info"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
+                    android:background="#141414"
+                    android:padding="8dp"
+                    android:textColor="#80D8FF"
+                    android:textSize="11sp"
+                    android:fontFamily="monospace"
+                    android:text="Loading camera options..." />
+
+                <Button
+                    android:id="@+id/btn_launch_photo"
+                    android:layout_width="match_parent"
+                    android:layout_height="48dp"
+                    android:layout_marginTop="12dp"
+                    android:text="📷 启动拍照"
+                    android:textColor="#FFFFFF"
+                    android:backgroundTint="#2E7D32"
+                    android:textSize="14sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+
+            <!-- Video panel -->
+            <LinearLayout
+                android:id="@+id/panel_video"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:background="@drawable/bg_test_card"
+                android:padding="16dp"
+                android:layout_marginBottom="14dp"
+                android:visibility="gone">
+
+                <TextView style="@style/TestCardTitle" android:text="🎥 Video Studio · 录像配置" />
+                <TextView style="@style/TestCardDesc" android:text="Video-only parameters: encoder-supported resolution, target FPS, stabilization and HDR. Launches MainActivity with target_mode=VIDEO." />
+
+                <TextView style="@style/TestParamLabel" android:text="Camera ID" />
+                <Spinner android:id="@+id/spinner_studio_video_camera" style="@style/ComboSpinner" />
+
+                <TextView style="@style/TestParamLabel" android:text="Recording resolution (encoder-filtered)" />
+                <Spinner android:id="@+id/spinner_studio_video_size" style="@style/ComboSpinner" />
+
+                <TextView style="@style/TestParamLabel" android:text="Recording frame rate" />
+                <Spinner android:id="@+id/spinner_studio_video_fps" style="@style/ComboSpinner" />
+
+                <TextView style="@style/TestParamLabel" android:text="Video stabilization" />
+                <Spinner android:id="@+id/spinner_studio_video_stab" style="@style/ComboSpinner" />
+
+                <TextView style="@style/TestParamLabel" android:text="HDR format" />
+                <Spinner android:id="@+id/spinner_studio_video_hdr" style="@style/ComboSpinner" />
+
+                <TextView
+                    android:id="@+id/txt_studio_video_info"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:background="#141414"
+                    android:padding="8dp"
+                    android:textColor="#80D8FF"
+                    android:textSize="11sp"
+                    android:fontFamily="monospace"
+                    android:text="Loading camera options..." />
+
+                <Button
+                    android:id="@+id/btn_launch_video"
+                    android:layout_width="match_parent"
+                    android:layout_height="48dp"
+                    android:layout_marginTop="12dp"
+                    android:text="🎥 启动录像"
+                    android:textColor="#FFFFFF"
+                    android:backgroundTint="#C62828"
+                    android:textSize="14sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+
+        </LinearLayout>
+    </ScrollView>
+</LinearLayout>

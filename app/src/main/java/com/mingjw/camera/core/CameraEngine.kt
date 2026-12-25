@@ -14,6 +14,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.SystemClock
 import android.util.Log
+import android.util.Range
 import android.util.Size
 import android.view.Surface
 import androidx.core.app.ActivityCompat
@@ -50,6 +51,8 @@ class CameraEngine(private val context: Context, private val backgroundHandler: 
     
     private var selectedEisMode = CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF
     private var selectedHdrProfile = 1L // DynamicRangeProfiles.STANDARD
+    /** AE target FPS range for the legacy VIDEO pipeline; null keeps the HAL default. */
+    private var selectedVideoFpsRange: Range<Int>? = null
 
     val zoomController = ZoomController()
     /** Touch AF/AE, EV and 3A lock on the current repeating request. */
@@ -84,7 +87,11 @@ class CameraEngine(private val context: Context, private val backgroundHandler: 
         overrideCaptureSize: Size? = null,
         eisMode: Int = CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF,
         hdrProfile: Long = 1L,
-        overrideCaptureFormat: Int = ImageFormat.JPEG
+        overrideCaptureFormat: Int = ImageFormat.JPEG,
+        overrideVideoSize: Size? = null,
+        videoFps: Int = 30,
+        /** Runs on the caller's thread after sizes are selected and before the camera is opened. */
+        onSizesSelected: (() -> Unit)? = null
     ) {
         try {
             val requestToken = ++openRequestToken
@@ -97,8 +104,12 @@ class CameraEngine(private val context: Context, private val backgroundHandler: 
             
             // Set override sizes before selecting optimal sizes
             streamManager.setOverrideStreamFormat(overrideCaptureFormat)
-            streamManager.setOverrideSizes(overridePreviewSize, overrideCaptureSize, null)
+            streamManager.setOverrideSizes(overridePreviewSize, overrideCaptureSize, overrideVideoSize)
             streamManager.selectOptimalSizes(characteristics, 4.0/3.0) // Default 4:3
+            selectedVideoFpsRange = resolveTargetFpsRange(characteristics, videoFps)
+            // The legacy VIDEO path needs a prepared MediaRecorder surface before the session is
+            // configured, otherwise the first session would be preview-only and require a reconnect.
+            onSizesSelected?.invoke()
             
             cameraManager.openCamera(cameraId, object : CameraDevice.StateCallback() {
                 override fun onOpened(camera: CameraDevice) {
@@ -170,6 +181,8 @@ class CameraEngine(private val context: Context, private val backgroundHandler: 
 
             // 1. Apply Video/Preview Stabilization (EIS)
             builder.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, selectedEisMode)
+            // Legacy VIDEO: apply the launch FPS range only when the camera advertises support.
+            if (isVideo) selectedVideoFpsRange?.let { builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it) }
 
             // 2. Hybrid OIS + EIS: If EIS is enabled, also enable OIS if the lens supports it
             applyOisCoop(builder, camera.id, selectedEisMode)
@@ -371,6 +384,14 @@ class CameraEngine(private val context: Context, private val backgroundHandler: 
             Log.e("CameraEngine", "Failed to update repeating request for recording (active=$active)", e)
             return false
         }
+    }
+
+    /** Exact [fps, fps] range when advertised, else the narrowest advertised range reaching [fps]. */
+    private fun resolveTargetFpsRange(characteristics: CameraCharacteristics, fps: Int): Range<Int>? {
+        val ranges = characteristics.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES) ?: return null
+        val exact = Range(fps, fps)
+        if (ranges.any { it == exact }) return exact
+        return ranges.filter { it.lower <= fps && it.upper >= fps }.minByOrNull { it.upper - it.lower }
     }
 
     /** Starts a flush stress run against the currently configured preview session. */
@@ -747,6 +768,7 @@ class CameraEngine(private val context: Context, private val backgroundHandler: 
         pendingSessionConfigured = null
         isRecordingActive = false
         recordingSurfaces = emptyList()
+        selectedVideoFpsRange = null
         captureSession?.close()
         captureSession = null
         cameraDevice?.close()

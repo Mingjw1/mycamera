@@ -57,6 +57,19 @@ class VideoRecorderController(
     /** Session target for the VIDEO stream. Non-null once a recorder has been prepared. */
     val activeSurface: Surface? get() = if (mediaRecorder != null) persistentSurface else null
 
+    /**
+     * True when the currently prepared recorder already matches [videoSize], [fps] and
+     * [dynamicRangeProfile]. Lets cold-start VIDEO launches prepare once before the camera opens
+     * without re-preparing on every resume.
+     */
+    fun isPreparedFor(videoSize: Size?, fps: Int, dynamicRangeProfile: Long): Boolean {
+        val prepared = lastPrepare ?: return false
+        return mediaRecorder != null &&
+            prepared.size == videoSize &&
+            prepared.fps == fps &&
+            prepared.dynamicRangeProfile == dynamicRangeProfile
+    }
+
     fun toggleRecording() {
         if (busy) return // stop/re-prepare still running in the background
         if (isRecording) stopRecording() else startRecording()

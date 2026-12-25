@@ -42,6 +42,21 @@
             android:label="Camera View" />
 
         <activity
+            android:name=".CameraStudioActivity"
+            android:exported="true"
+            android:label="Camera Studio" />
+
+        <activity
+            android:name=".ComboExplorerActivity"
+            android:exported="true"
+            android:label="HAL Combo Explorer" />
+
+        <activity
+            android:name=".StressLabActivity"
+            android:exported="true"
+            android:label="Reliability &amp; Stress Lab" />
+
+        <activity
             android:name=".PhysicalMultiCameraActivity"
             android:exported="true"
             android:screenOrientation="portrait"

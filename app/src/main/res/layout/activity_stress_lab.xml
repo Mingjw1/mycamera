@@ -1,0 +1,278 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical"
+    android:background="#121212">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:paddingHorizontal="16dp"
+        android:paddingTop="12dp"
+        android:paddingBottom="8dp">
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="⚡ Reliability &amp; Stress Lab"
+            android:textColor="#FFFFFF"
+            android:textSize="22sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="VTS session stress · camera switch stress · burst capture — isolated lifecycle"
+            android:textColor="#00E676"
+            android:textSize="11sp"
+            android:fontFamily="monospace" />
+    </LinearLayout>
+
+    <ScrollView
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:fillViewport="true">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:padding="16dp">
+
+            <!-- Shared camera selector -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:background="@drawable/bg_test_card"
+                android:padding="16dp"
+                android:layout_marginBottom="14dp">
+
+                <TextView style="@style/TestCardTitle" android:text="TARGET CAMERA" />
+                <TextView style="@style/TestCardDesc" android:text="Camera A for VTS and switch stress; target camera for burst capture." />
+                <TextView style="@style/TestParamLabel" android:text="Camera ID" />
+                <Spinner android:id="@+id/spinner_stress_camera_id" style="@style/ComboSpinner" />
+            </LinearLayout>
+
+            <!-- VTS Rapid Session Stress -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:background="@drawable/bg_test_card"
+                android:padding="16dp"
+                android:layout_marginBottom="14dp">
+
+                <TextView style="@style/TestCardTitle" android:text="01 · VTS Rapid Session Stress" />
+                <TextView style="@style/TestCardDesc" android:text="Reconfigure single-stream capture sessions continuously on active camera device (Preview × Still Cartesian product)." />
+
+                <TextView style="@style/TestParamLabel" android:text="Stream Format" />
+                <Spinner android:id="@+id/spinner_vts_format" style="@style/ComboSpinner" />
+
+                <TextView
+                    android:id="@+id/txt_vts_status"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:text="Status: Ready"
+                    android:textColor="#AAAAAA"
+                    android:textSize="12sp"
+                    android:fontFamily="monospace" />
+
+                <ProgressBar
+                    android:id="@+id/progress_vts"
+                    style="?android:attr/progressBarStyleHorizontal"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:indeterminate="true"
+                    android:visibility="gone"
+                    android:layout_marginTop="6dp" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="horizontal"
+                    android:layout_marginTop="10dp">
+
+                    <Button
+                        android:id="@+id/btn_start_vts"
+                        android:layout_width="0dp"
+                        android:layout_weight="1"
+                        android:layout_height="42dp"
+                        android:text="⚡ START VTS TEST"
+                        android:textColor="#FFFFFF"
+                        android:backgroundTint="#D84315"
+                        android:textSize="12sp"
+                        android:textStyle="bold" />
+
+                    <Button
+                        android:id="@+id/btn_launch_vts_activity"
+                        android:layout_width="wrap_content"
+                        android:layout_height="42dp"
+                        android:layout_marginStart="8dp"
+                        android:text="↗ CAMERA VIEW"
+                        android:textColor="#FFFFFF"
+                        android:backgroundTint="#4E342E"
+                        android:textSize="11sp" />
+                </LinearLayout>
+            </LinearLayout>
+
+            <!-- Camera Switch & Stream Stress -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:background="@drawable/bg_test_card"
+                android:padding="16dp"
+                android:layout_marginBottom="14dp">
+
+                <TextView style="@style/TestCardTitle" android:text="02 · Camera Switch &amp; Stream Stress" />
+                <TextView style="@style/TestCardDesc" android:text="Stress test rapid camera open/close cycles or alternate switching between two cameras with real-time pass/fail metrics." />
+
+                <TextView style="@style/TestParamLabel" android:text="Stress Mode" />
+                <Spinner android:id="@+id/spinner_switch_mode" style="@style/ComboSpinner" />
+
+                <TextView android:id="@+id/lbl_camera_b" style="@style/TestParamLabel" android:text="Secondary Camera (B)" android:visibility="gone" />
+                <Spinner android:id="@+id/spinner_camera_b" style="@style/ComboSpinner" android:visibility="gone" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="horizontal"
+                    android:layout_marginTop="6dp">
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_weight="1"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical"
+                        android:layout_marginEnd="6dp">
+                        <TextView style="@style/TestParamLabel" android:text="Delay" />
+                        <Spinner android:id="@+id/spinner_switch_delay" style="@style/ComboSpinner" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_weight="1"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical"
+                        android:layout_marginStart="6dp">
+                        <TextView style="@style/TestParamLabel" android:text="Cycles" />
+                        <Spinner android:id="@+id/spinner_switch_cycles" style="@style/ComboSpinner" />
+                    </LinearLayout>
+                </LinearLayout>
+
+                <Switch
+                    android:id="@+id/switch_sync_switch"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:checked="true"
+                    android:text="Sync Switch (Wait for closed before next open)"
+                    android:textColor="#DDDDDD"
+                    android:textSize="12sp" />
+
+                <TextView
+                    android:id="@+id/txt_switch_stats"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:text="Cycles: 0 | Pass: 0 | Fail: 0 | Last: —"
+                    android:textColor="#FFD54F"
+                    android:textSize="12sp"
+                    android:fontFamily="monospace" />
+
+                <Button
+                    android:id="@+id/btn_start_switch_stress"
+                    android:layout_width="match_parent"
+                    android:layout_height="42dp"
+                    android:layout_marginTop="10dp"
+                    android:text="🔄 START SWITCH STRESS"
+                    android:textColor="#FFFFFF"
+                    android:backgroundTint="#1565C0"
+                    android:textSize="12sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+
+            <!-- Burst Capture & Video Snapshot -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:background="@drawable/bg_test_card"
+                android:padding="16dp"
+                android:layout_marginBottom="14dp">
+
+                <TextView style="@style/TestCardTitle" android:text="03 · Burst Capture &amp; Snapshot Test" />
+                <TextView style="@style/TestCardDesc" android:text="Automated still capture &amp; video snapshot testing with configurable shot count, interval, and repeating targets." />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="horizontal"
+                    android:layout_marginTop="6dp">
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_weight="1"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical"
+                        android:layout_marginEnd="6dp">
+                        <TextView style="@style/TestParamLabel" android:text="Template" />
+                        <Spinner android:id="@+id/spinner_capture_template" style="@style/ComboSpinner" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_weight="1"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical"
+                        android:layout_marginStart="6dp">
+                        <TextView style="@style/TestParamLabel" android:text="Shots Count" />
+                        <Spinner android:id="@+id/spinner_burst_count" style="@style/ComboSpinner" />
+                    </LinearLayout>
+                </LinearLayout>
+
+                <TextView style="@style/TestParamLabel" android:text="Interval Between Shots" />
+                <Spinner android:id="@+id/spinner_burst_interval" style="@style/ComboSpinner" />
+
+                <Switch
+                    android:id="@+id/switch_with_repeating"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:text="With Repeating (Fill preview/video streams in capture)"
+                    android:textColor="#DDDDDD"
+                    android:textSize="12sp" />
+
+                <TextView
+                    android:id="@+id/txt_burst_target"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:background="#141414"
+                    android:padding="8dp"
+                    android:textColor="#80D8FF"
+                    android:textSize="11sp"
+                    android:fontFamily="monospace"
+                    android:text="Burst target: loading camera..." />
+
+                <Button
+                    android:id="@+id/btn_run_burst"
+                    android:layout_width="match_parent"
+                    android:layout_height="42dp"
+                    android:layout_marginTop="10dp"
+                    android:text="📸 LAUNCH BURST CAPTURE TEST"
+                    android:textColor="#FFFFFF"
+                    android:backgroundTint="#6A1B9A"
+                    android:textSize="12sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+
+        </LinearLayout>
+    </ScrollView>
+</LinearLayout>

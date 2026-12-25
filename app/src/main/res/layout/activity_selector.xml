@@ -1,9 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
-<androidx.constraintlayout.widget.ConstraintLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:id="@+id/root"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
+    android:orientation="vertical"
     android:background="#121212">
 
     <!-- Top Bar -->
@@ -15,8 +16,7 @@
         android:gravity="center_vertical"
         android:paddingHorizontal="16dp"
         android:paddingTop="12dp"
-        android:paddingBottom="8dp"
-        app:layout_constraintTop_toTopOf="parent">
+        android:paddingBottom="8dp">
 
         <LinearLayout
             android:layout_width="0dp"
@@ -35,7 +35,7 @@
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="HAL &amp; Framework Testing Suite"
+                android:text="Navigation hub · choose a test module"
                 android:textColor="#00E676"
                 android:textSize="11sp"
                 android:fontFamily="monospace" />
@@ -55,9 +55,8 @@
         android:id="@+id/scroll"
         android:layout_width="match_parent"
         android:layout_height="0dp"
-        android:fillViewport="true"
-        app:layout_constraintTop_toBottomOf="@id/top_bar"
-        app:layout_constraintBottom_toTopOf="@id/result_bar">
+        android:layout_weight="1"
+        android:fillViewport="true">
 
         <LinearLayout
             android:layout_width="match_parent"
@@ -65,7 +64,7 @@
             android:orientation="vertical"
             android:padding="16dp">
 
-            <!-- Card 1: 01. Camera Stream & Preview (Base Function) -->
+            <!-- Device / hardware overview -->
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -74,456 +73,229 @@
                 android:padding="16dp"
                 android:layout_marginBottom="14dp">
 
-                <TextView style="@style/TestCardTitle" android:text="01 · Camera Stream &amp; Preview (Base)" />
-                <TextView style="@style/TestCardDesc" android:text="Standard Camera2 preview, capture, record, zoom &amp; custom feature combo verification." />
-
-                <TextView style="@style/TestParamLabel" android:text="Camera ID" />
-                <Spinner android:id="@+id/spinner_camera_id" style="@style/ComboSpinner" />
-                <TextView
-                    android:id="@+id/txt_device_setup"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="CameraDeviceSetup: —"
-                    android:textColor="#AAAAAA"
-                    android:textSize="11sp"
-                    android:fontFamily="monospace"
-                    android:layout_marginTop="2dp" />
+                <TextView style="@style/TestCardTitle" android:text="DEVICE &amp; CAMERA OVERVIEW" />
 
                 <TextView
-                    android:id="@+id/txt_output_size_summary"
+                    android:id="@+id/txt_hub_device_summary"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="6dp"
-                    android:text="HAL output sizes: loading…"
+                    android:layout_marginTop="8dp"
+                    android:text="Inspecting device and cameras..."
                     android:textColor="#80CBC4"
-                    android:textSize="11sp"
+                    android:textSize="12sp"
                     android:fontFamily="monospace" />
 
-                <Button
-                    android:id="@+id/btn_show_output_sizes"
+                <TextView
+                    android:id="@+id/txt_hub_camera_overview"
                     android:layout_width="match_parent"
-                    android:layout_height="38dp"
+                    android:layout_height="wrap_content"
                     android:layout_marginTop="4dp"
-                    android:enabled="false"
-                    android:text="SHOW ALL HAL OUTPUT SIZES"
-                    android:textColor="#FFFFFF"
-                    android:backgroundTint="#00695C"
-                    android:textSize="11sp" />
-
-                <!-- Current Combo Brief Summary -->
-                <TextView
-                    android:id="@+id/txt_combo_summary"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="10dp"
-                    android:background="#141414"
-                    android:padding="8dp"
-                    android:textColor="#80D8FF"
-                    android:textSize="11sp"
-                    android:fontFamily="monospace"
-                    android:text="Loading combo..." />
-
-                <!-- Toggle Advanced Feature Combo Controls -->
-                <Button
-                    android:id="@+id/btn_toggle_combo_advanced"
-                    android:layout_width="match_parent"
-                    android:layout_height="38dp"
-                    android:layout_marginTop="8dp"
-                    android:text="⚙ Advanced Feature Combo Settings ▾"
-                    android:textColor="#BBBBBB"
-                    android:backgroundTint="#2A2A2A"
-                    android:textSize="11sp" />
-
-                <!-- Collapsible Advanced Combo Area -->
-                <LinearLayout
-                    android:id="@+id/layout_advanced_combo"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:orientation="vertical"
-                    android:visibility="gone"
-                    android:layout_marginTop="8dp">
-
-                    <TextView style="@style/ComboSectionLabel" android:text="Stream combination (HAL mandatory + extra verification)" />
-                    <Spinner android:id="@+id/spinner_shape" style="@style/ComboSpinner" />
-
-                    <TextView style="@style/ComboSectionLabel" android:text="Streams" />
-                    <LinearLayout
-                        android:id="@+id/stream_rows"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:orientation="vertical" />
-
-                    <TextView style="@style/ComboSectionLabel" android:text="AE target FPS range" />
-                    <Spinner android:id="@+id/spinner_fps" style="@style/ComboSpinner" />
-
-                    <TextView android:id="@+id/lbl_video_size" style="@style/ComboSectionLabel" android:text="VIDEO mode recording size" />
-                    <Spinner android:id="@+id/spinner_video_size" style="@style/ComboSpinner" />
-
-                    <TextView style="@style/ComboSectionLabel" android:text="Dynamic range profile" />
-                    <Spinner android:id="@+id/spinner_dynamic_range" style="@style/ComboSpinner" />
-
-                    <TextView style="@style/ComboSectionLabel" android:text="Stabilization" />
-                    <Switch
-                        android:id="@+id/switch_stabilized"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:text="Stabilized (ITS default mode)"
-                        android:textColor="#FFFFFF" />
-                    <Spinner android:id="@+id/spinner_stabilization" style="@style/ComboSpinner" />
-                </LinearLayout>
-
-                <!-- Base Camera Flash Option -->
-                <Switch
-                    android:id="@+id/switch_flash"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="10dp"
-                    android:text="⚡ Flash (开启闪光灯拍照)"
-                    android:textColor="#FFFFFF"
-                    android:textSize="13sp" />
-
-                <!-- Big Primary Open Camera Button inside Card 1 -->
-                <Button
-                    android:id="@+id/btn_open_camera_card"
-                    android:layout_width="match_parent"
-                    android:layout_height="48dp"
-                    android:layout_marginTop="10dp"
-                    android:text="📷 OPEN CAMERA"
-                    android:textColor="#FFFFFF"
-                    android:backgroundTint="#2E7D32"
-                    android:textSize="14sp"
-                    android:textStyle="bold" />
-            </LinearLayout>
-
-            <!-- Card 2: 02. Physical Multi-Camera Test -->
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:orientation="vertical"
-                android:background="@drawable/bg_test_card"
-                android:padding="16dp"
-                android:layout_marginBottom="14dp">
-
-                <TextView style="@style/TestCardTitle" android:text="02 · Physical Multi-Camera Inspector" />
-                <TextView style="@style/TestCardDesc" android:text="Verify logical-to-physical sub-sensors, optical zoom switch, individual stream capture &amp; physical EXIF metadata." />
-
-                <TextView
-                    android:id="@+id/txt_physical_cam_info"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="8dp"
-                    android:text="Physical Cameras: Scanning..."
-                    android:textColor="#80CBC4"
-                    android:textSize="12sp"
-                    android:fontFamily="monospace" />
-
-                <Button
-                    android:id="@+id/btn_launch_physical"
-                    android:layout_width="match_parent"
-                    android:layout_height="42dp"
-                    android:layout_marginTop="10dp"
-                    android:text="🔍 LAUNCH PHYSICAL INSPECTOR"
-                    android:textColor="#FFFFFF"
-                    android:backgroundTint="#00695C"
-                    android:textSize="12sp"
-                    android:textStyle="bold" />
-            </LinearLayout>
-
-            <!-- Card 3: 03. VTS Rapid Session Stress Test -->
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:orientation="vertical"
-                android:background="@drawable/bg_test_card"
-                android:padding="16dp"
-                android:layout_marginBottom="14dp">
-
-                <TextView style="@style/TestCardTitle" android:text="03 · VTS Rapid Session Stress" />
-                <TextView style="@style/TestCardDesc" android:text="Reconfigure single-stream capture sessions continuously on active camera device (Preview × Still Cartesian product)." />
-
-                <TextView style="@style/TestParamLabel" android:text="Stream Format" />
-                <Spinner android:id="@+id/spinner_vts_format" style="@style/ComboSpinner" />
-
-                <TextView
-                    android:id="@+id/txt_vts_status"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="8dp"
-                    android:text="Status: Ready"
+                    android:text="Camera2 hardware overview loading..."
                     android:textColor="#AAAAAA"
-                    android:textSize="12sp"
+                    android:textSize="11sp"
                     android:fontFamily="monospace" />
+            </LinearLayout>
 
-                <ProgressBar
-                    android:id="@+id/progress_vts"
-                    style="?android:attr/progressBarStyleHorizontal"
-                    android:layout_width="match_parent"
+            <!-- Card 1: Camera Studio -->
+            <LinearLayout
+                android:id="@+id/card_camera_studio"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal"
+                android:background="@drawable/bg_test_card"
+                android:padding="16dp"
+                android:layout_marginBottom="14dp"
+                android:clickable="true"
+                android:focusable="true">
+
+                <TextView
+                    android:layout_width="52dp"
                     android:layout_height="wrap_content"
-                    android:indeterminate="true"
-                    android:visibility="gone"
-                    android:layout_marginTop="6dp" />
+                    android:gravity="center"
+                    android:paddingTop="2dp"
+                    android:text="📷"
+                    android:textSize="30sp" />
 
                 <LinearLayout
-                    android:layout_width="match_parent"
+                    android:layout_width="0dp"
+                    android:layout_weight="1"
                     android:layout_height="wrap_content"
-                    android:orientation="horizontal"
-                    android:layout_marginTop="10dp">
+                    android:layout_marginStart="12dp"
+                    android:orientation="vertical">
 
-                    <Button
-                        android:id="@+id/btn_start_vts"
-                        android:layout_width="0dp"
-                        android:layout_weight="1"
-                        android:layout_height="42dp"
-                        android:text="⚡ START VTS TEST"
-                        android:textColor="#FFFFFF"
-                        android:backgroundTint="#D84315"
-                        android:textSize="12sp"
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="Camera Studio"
+                        android:textColor="#FFCC00"
+                        android:textSize="17sp"
                         android:textStyle="bold" />
 
+                    <TextView style="@style/TestCardDesc" android:text="Independent Photo &amp; Video configuration (preview ratio, still format, encoder-checked video size, FPS, EIS, HDR) with one-tap launch straight into the target mode." />
+
                     <Button
-                        android:id="@+id/btn_launch_vts_activity"
-                        android:layout_width="wrap_content"
+                        android:id="@+id/btn_open_camera_studio"
+                        android:layout_width="match_parent"
                         android:layout_height="42dp"
-                        android:layout_marginStart="8dp"
-                        android:text="↗ CAMERA VIEW"
+                        android:layout_marginTop="10dp"
+                        android:text="📷 OPEN CAMERA STUDIO"
                         android:textColor="#FFFFFF"
-                        android:backgroundTint="#4E342E"
-                        android:textSize="11sp" />
+                        android:backgroundTint="#2E7D32"
+                        android:textSize="12sp"
+                        android:textStyle="bold" />
                 </LinearLayout>
             </LinearLayout>
 
-            <!-- Card 4: 04. Camera Switch & Stream Stress -->
+            <!-- Card 2: HAL Combo Explorer -->
             <LinearLayout
+                android:id="@+id/card_combo_explorer"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:orientation="vertical"
+                android:orientation="horizontal"
                 android:background="@drawable/bg_test_card"
                 android:padding="16dp"
-                android:layout_marginBottom="14dp">
-
-                <TextView style="@style/TestCardTitle" android:text="04 · Camera Switch &amp; Stream Stress" />
-                <TextView style="@style/TestCardDesc" android:text="Stress test rapid camera open/close cycles or alternate switching between two cameras with real-time pass/fail metrics." />
-
-                <TextView style="@style/TestParamLabel" android:text="Stress Mode" />
-                <Spinner android:id="@+id/spinner_switch_mode" style="@style/ComboSpinner" />
-
-                <TextView android:id="@+id/lbl_camera_b" style="@style/TestParamLabel" android:text="Secondary Camera (B)" android:visibility="gone" />
-                <Spinner android:id="@+id/spinner_camera_b" style="@style/ComboSpinner" android:visibility="gone" />
-
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:orientation="horizontal"
-                    android:layout_marginTop="6dp">
-
-                    <LinearLayout
-                        android:layout_width="0dp"
-                        android:layout_weight="1"
-                        android:layout_height="wrap_content"
-                        android:orientation="vertical"
-                        android:layout_marginEnd="6dp">
-                        <TextView style="@style/TestParamLabel" android:text="Delay" />
-                        <Spinner android:id="@+id/spinner_switch_delay" style="@style/ComboSpinner" />
-                    </LinearLayout>
-
-                    <LinearLayout
-                        android:layout_width="0dp"
-                        android:layout_weight="1"
-                        android:layout_height="wrap_content"
-                        android:orientation="vertical"
-                        android:layout_marginStart="6dp">
-                        <TextView style="@style/TestParamLabel" android:text="Cycles" />
-                        <Spinner android:id="@+id/spinner_switch_cycles" style="@style/ComboSpinner" />
-                    </LinearLayout>
-                </LinearLayout>
-
-                <Switch
-                    android:id="@+id/switch_sync_switch"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="8dp"
-                    android:checked="true"
-                    android:text="Sync Switch (Wait for closed before next open)"
-                    android:textColor="#DDDDDD"
-                    android:textSize="12sp" />
+                android:layout_marginBottom="14dp"
+                android:clickable="true"
+                android:focusable="true">
 
                 <TextView
-                    android:id="@+id/txt_switch_stats"
-                    android:layout_width="match_parent"
+                    android:layout_width="52dp"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="8dp"
-                    android:text="Cycles: 0 | Pass: 0 | Fail: 0 | Last: —"
-                    android:textColor="#FFD54F"
-                    android:textSize="12sp"
-                    android:fontFamily="monospace" />
-
-                <Button
-                    android:id="@+id/btn_start_switch_stress"
-                    android:layout_width="match_parent"
-                    android:layout_height="42dp"
-                    android:layout_marginTop="10dp"
-                    android:text="🔄 START SWITCH STRESS"
-                    android:textColor="#FFFFFF"
-                    android:backgroundTint="#1565C0"
-                    android:textSize="12sp"
-                    android:textStyle="bold" />
-            </LinearLayout>
-
-            <!-- Card 5: 05. Burst Capture & Video Snapshot -->
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:orientation="vertical"
-                android:background="@drawable/bg_test_card"
-                android:padding="16dp"
-                android:layout_marginBottom="14dp">
-
-                <TextView style="@style/TestCardTitle" android:text="05 · Burst Capture &amp; Snapshot Test" />
-                <TextView style="@style/TestCardDesc" android:text="Automated still capture &amp; video snapshot testing with configurable shot count, interval, and repeating targets." />
+                    android:gravity="center"
+                    android:paddingTop="2dp"
+                    android:text="🔬"
+                    android:textSize="30sp" />
 
                 <LinearLayout
-                    android:layout_width="match_parent"
+                    android:layout_width="0dp"
+                    android:layout_weight="1"
                     android:layout_height="wrap_content"
-                    android:orientation="horizontal"
-                    android:layout_marginTop="6dp">
+                    android:layout_marginStart="12dp"
+                    android:orientation="vertical">
 
-                    <LinearLayout
-                        android:layout_width="0dp"
-                        android:layout_weight="1"
+                    <TextView
+                        android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:orientation="vertical"
-                        android:layout_marginEnd="6dp">
-                        <TextView style="@style/TestParamLabel" android:text="Template" />
-                        <Spinner android:id="@+id/spinner_capture_template" style="@style/ComboSpinner" />
-                    </LinearLayout>
+                        android:text="HAL Combo Explorer"
+                        android:textColor="#4FC3F7"
+                        android:textSize="17sp"
+                        android:textStyle="bold" />
 
-                    <LinearLayout
-                        android:layout_width="0dp"
-                        android:layout_weight="1"
-                        android:layout_height="wrap_content"
-                        android:orientation="vertical"
-                        android:layout_marginStart="6dp">
-                        <TextView style="@style/TestParamLabel" android:text="Shots Count" />
-                        <Spinner android:id="@+id/spinner_burst_count" style="@style/ComboSpinner" />
-                    </LinearLayout>
-                </LinearLayout>
-
-                <TextView style="@style/TestParamLabel" android:text="Interval Between Shots" />
-                <Spinner android:id="@+id/spinner_burst_interval" style="@style/ComboSpinner" />
-
-                <Switch
-                    android:id="@+id/switch_with_repeating"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="8dp"
-                    android:text="With Repeating (Fill preview/video streams in capture)"
-                    android:textColor="#DDDDDD"
-                    android:textSize="12sp" />
-
-                <Button
-                    android:id="@+id/btn_run_burst"
-                    android:layout_width="match_parent"
-                    android:layout_height="42dp"
-                    android:layout_marginTop="10dp"
-                    android:text="📸 LAUNCH BURST CAPTURE TEST"
-                    android:textColor="#FFFFFF"
-                    android:backgroundTint="#6A1B9A"
-                    android:textSize="12sp"
-                    android:textStyle="bold" />
-            </LinearLayout>
-
-            <!-- Card 6: 06. HAL Mandatory Combo Sweep -->
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:orientation="vertical"
-                android:background="@drawable/bg_test_card"
-                android:padding="16dp"
-                android:layout_marginBottom="14dp">
-
-                <TextView style="@style/TestCardTitle" android:text="06 · HAL Mandatory Combo Sweep" />
-                <TextView style="@style/TestCardDesc" android:text="Evaluate and export all mandatory stream combinations declared in SCALER_MANDATORY_*_STREAM_COMBINATIONS." />
-
-                <TextView
-                    android:id="@+id/txt_sweep_summary"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="8dp"
-                    android:text="Mandatory Combos: Tap Evaluate to test"
-                    android:textColor="#81D4FA"
-                    android:textSize="12sp"
-                    android:fontFamily="monospace" />
-
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:orientation="horizontal"
-                    android:layout_marginTop="10dp">
+                    <TextView style="@style/TestCardDesc" android:text="HAL mandatory stream combinations, custom per-stream size/consumer/use-case verification, CameraDeviceSetup check and Mandatory Combo Sweep." />
 
                     <Button
-                        android:id="@+id/btn_run_sweep"
-                        android:layout_width="0dp"
-                        android:layout_weight="1"
+                        android:id="@+id/btn_open_combo_explorer"
+                        android:layout_width="match_parent"
                         android:layout_height="42dp"
-                        android:text="📊 EVALUATE SUPPORT"
+                        android:layout_marginTop="10dp"
+                        android:text="🔬 OPEN COMBO EXPLORER"
                         android:textColor="#FFFFFF"
                         android:backgroundTint="#0277BD"
                         android:textSize="12sp"
                         android:textStyle="bold" />
+                </LinearLayout>
+            </LinearLayout>
+
+            <!-- Card 3: Physical Multi-Camera -->
+            <LinearLayout
+                android:id="@+id/card_physical_multi"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal"
+                android:background="@drawable/bg_test_card"
+                android:padding="16dp"
+                android:layout_marginBottom="14dp"
+                android:clickable="true"
+                android:focusable="true">
+
+                <TextView
+                    android:layout_width="52dp"
+                    android:layout_height="wrap_content"
+                    android:gravity="center"
+                    android:paddingTop="2dp"
+                    android:text="🔭"
+                    android:textSize="30sp" />
+
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_weight="1"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="12dp"
+                    android:orientation="vertical">
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="Physical Multi-Camera"
+                        android:textColor="#4DB6AC"
+                        android:textSize="17sp"
+                        android:textStyle="bold" />
+
+                    <TextView style="@style/TestCardDesc" android:text="Logical-to-physical sub-sensor inspection, optical zoom switching, per-stream capture and physical EXIF metadata." />
 
                     <Button
-                        android:id="@+id/btn_view_sweep_details"
-                        android:layout_width="wrap_content"
+                        android:id="@+id/btn_open_physical_multi"
+                        android:layout_width="match_parent"
                         android:layout_height="42dp"
-                        android:layout_marginStart="8dp"
-                        android:text="📋 DETAILS"
+                        android:layout_marginTop="10dp"
+                        android:text="🔭 OPEN PHYSICAL INSPECTOR"
                         android:textColor="#FFFFFF"
-                        android:backgroundTint="#37474F"
-                        android:textSize="12sp" />
+                        android:backgroundTint="#00695C"
+                        android:textSize="12sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
+            </LinearLayout>
+
+            <!-- Card 4: Reliability & Stress Lab -->
+            <LinearLayout
+                android:id="@+id/card_stress_lab"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal"
+                android:background="@drawable/bg_test_card"
+                android:padding="16dp"
+                android:layout_marginBottom="14dp"
+                android:clickable="true"
+                android:focusable="true">
+
+                <TextView
+                    android:layout_width="52dp"
+                    android:layout_height="wrap_content"
+                    android:gravity="center"
+                    android:paddingTop="2dp"
+                    android:text="⚡"
+                    android:textSize="30sp" />
+
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_weight="1"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="12dp"
+                    android:orientation="vertical">
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="Reliability &amp; Stress Lab"
+                        android:textColor="#FF8A65"
+                        android:textSize="17sp"
+                        android:textStyle="bold" />
+
+                    <TextView style="@style/TestCardDesc" android:text="Isolated stress console for VTS rapid session reconfiguration, camera switch stress (with live pass/fail score) and burst capture tests." />
+
+                    <Button
+                        android:id="@+id/btn_open_stress_lab"
+                        android:layout_width="match_parent"
+                        android:layout_height="42dp"
+                        android:layout_marginTop="10dp"
+                        android:text="⚡ OPEN STRESS LAB"
+                        android:textColor="#FFFFFF"
+                        android:backgroundTint="#D84315"
+                        android:textSize="12sp"
+                        android:textStyle="bold" />
                 </LinearLayout>
             </LinearLayout>
 
         </LinearLayout>
     </ScrollView>
-
-    <!-- Pinned result bar at bottom -->
-    <LinearLayout
-        android:id="@+id/result_bar"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:orientation="vertical"
-        android:background="#1A1A1A"
-        android:padding="12dp"
-        app:layout_constraintBottom_toBottomOf="parent">
-
-        <TextView
-            android:id="@+id/txt_combo_string"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:textColor="#80D8FF"
-            android:textSize="11sp"
-            android:fontFamily="monospace"
-            android:maxLines="2"
-            android:ellipsize="middle" />
-
-        <TextView
-            android:id="@+id/txt_support"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="2dp"
-            android:textColor="#AAAAAA"
-            android:textSize="11sp" />
-
-        <Button
-            android:id="@+id/btn_open_camera"
-            android:layout_width="match_parent"
-            android:layout_height="46dp"
-            android:layout_marginTop="8dp"
-            android:text="📷 OPEN CAMERA"
-            android:textColor="#FFFFFF"
-            android:backgroundTint="#2E7D32"
-            android:textSize="14sp"
-            android:textStyle="bold" />
-    </LinearLayout>
-
-</androidx.constraintlayout.widget.ConstraintLayout>
+</LinearLayout>

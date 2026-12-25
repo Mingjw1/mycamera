@@ -7,6 +7,7 @@ import android.graphics.ImageFormat
 import android.hardware.camera2.params.DynamicRangeProfiles
 import android.util.Log
 import android.util.Size
+import com.mingjw.camera.CameraMode
 import com.mingjw.camera.core.combo.Dim
 import com.mingjw.camera.core.combo.FeatureCombo
 import com.mingjw.camera.core.combo.FpsRange
@@ -47,7 +48,21 @@ class LaunchOverrideManager {
     var videoSize: Dim? = null
         private set
 
+    /** Target runtime mode requested by the launcher (`target_mode` / `mode`); PHOTO unless explicitly VIDEO. */
+    var targetMode: CameraMode = CameraMode.PHOTO
+        private set
+
+    /** Target recording frame rate for legacy VIDEO mode (`video_fps`, fallback `fps_max`, default 30). */
+    var videoFps: Int = 30
+        private set
+
     fun readFromIntent(intent: Intent) {
+        // target_mode / mode are parsed even without camera_id so adb probes like
+        // `am start --es target_mode video` still open the viewfinder in the requested mode.
+        targetMode = parseTargetMode(intent)
+        videoFps = parseVideoFps(intent)
+        Log.d("LaunchOverrideManager", "readFromIntent: targetMode=$targetMode videoFps=$videoFps")
+
         val intentCameraId = intent.getStringExtra("camera_id")
         Log.d("LaunchOverrideManager", "readFromIntent: intentCameraId = $intentCameraId")
         if (intentCameraId != null) {
@@ -104,6 +119,48 @@ class LaunchOverrideManager {
         }
     }
 
+    @Suppress("DEPRECATION")
+    private fun parseTargetMode(intent: Intent): CameraMode {
+        for (key in TARGET_MODE_KEYS) {
+            parseTargetModeValue(intent.extras?.get(key))?.let { return it }
+        }
+        return CameraMode.PHOTO
+    }
+
+    private fun parseVideoFps(intent: Intent): Int {
+        val fps = when {
+            intent.hasExtra("video_fps") -> intent.getIntExtra("video_fps", 30)
+            intent.hasExtra("fps_max") -> intent.getIntExtra("fps_max", 30)
+            else -> 30
+        }
+        return if (fps > 0) fps else 30
+    }
+
+    companion object {
+        private val TARGET_MODE_KEYS = listOf("target_mode", "mode")
+
+        /**
+         * Parses one target-mode extra value: "video"/"VIDEO"/"1"/true/1 -> VIDEO,
+         * "photo"/"PHOTO"/"0"/false/0 -> PHOTO, anything else -> null (caller falls through/defaults).
+         * Exposed for JVM unit tests because android.content.Intent is a stub there.
+         */
+        fun parseTargetModeValue(value: Any?): CameraMode? = when (value) {
+            null -> null
+            is Number -> when (value.toInt()) {
+                1 -> CameraMode.VIDEO
+                0 -> CameraMode.PHOTO
+                else -> null
+            }
+            is Boolean -> if (value) CameraMode.VIDEO else CameraMode.PHOTO
+            is String -> when (value.trim().lowercase()) {
+                "video", "1", "true", "record", "recording" -> CameraMode.VIDEO
+                "photo", "0", "false" -> CameraMode.PHOTO
+                else -> null
+            }
+            else -> null
+        }
+    }
+
     private fun readCombo(intent: Intent): FeatureCombo? {
         val spec = intent.getStringExtra("combo_spec") ?: return null
         val fps = FpsRange(intent.getIntExtra("fps_min", 30), intent.getIntExtra("fps_max", 30))
@@ -117,6 +174,7 @@ class LaunchOverrideManager {
     }
 
     fun clearOverrides() {
+        targetMode = CameraMode.PHOTO
         previewSize = null
         captureSize = null
         eisMode = CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF

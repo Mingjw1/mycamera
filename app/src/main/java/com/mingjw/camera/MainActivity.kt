@@ -124,10 +124,12 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
 
         launchManager.readFromIntent(intent)
         currentCameraId = launchManager.cameraId
+        currentMode = launchManager.targetMode
 
         mediaRepo = MediaRepository(this)
         initViews()
         initEngine()
+        applyModeUi()
         updateFlashUi()
         setupListeners()
         showPreviewView()
@@ -222,7 +224,30 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
     private fun previewTargetReady() = wantsSurfaceView() || textureView.isAvailable
 
     private fun openCamera(cameraId: String = currentCameraId) {
-        cameraEngine.openCamera(cameraId, launchManager.previewSize, launchManager.captureSize, launchManager.eisMode, launchManager.hdrProfile, launchManager.captureFormat)
+        cameraEngine.openCamera(
+            cameraId = cameraId,
+            overridePreviewSize = launchManager.previewSize,
+            overrideCaptureSize = launchManager.captureSize,
+            eisMode = launchManager.eisMode,
+            hdrProfile = launchManager.hdrProfile,
+            overrideCaptureFormat = launchManager.captureFormat,
+            overrideVideoSize = launchManager.videoSize?.toSize(),
+            videoFps = launchManager.videoFps,
+            onSizesSelected = { prepareVideoRecorderIfNeeded() }
+        )
+    }
+
+    /**
+     * Runs synchronously inside [CameraEngine.openCamera], after the video size is selected and
+     * before the device is opened. The first VIDEO-mode session then already contains the
+     * recording stream, so tapping record never triggers a second black-screen reconnect.
+     */
+    private fun prepareVideoRecorderIfNeeded() {
+        if (!::recorderController.isInitialized || !::cameraEngine.isInitialized) return
+        if (currentMode != CameraMode.VIDEO || launchManager.featureCombo != null) return
+        val videoSize = cameraEngine.streamManager.getVideoSize() ?: return
+        if (recorderController.isPreparedFor(videoSize, launchManager.videoFps, launchManager.hdrProfile)) return
+        recorderController.prepareMediaRecorder(videoSize, launchManager.videoFps, launchManager.hdrProfile)
     }
 
     /**
@@ -387,17 +412,8 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
                 currentCameraId = cameraId
                 currentMode = mode
                 launchManager.featureCombo?.let { selectionPrefs.save(it, launchManager.videoSize) }
-                modePhoto.setTextColor(if (mode == CameraMode.PHOTO) 0xFFFFCC00.toInt() else 0xFFFFFFFF.toInt())
-                modeVideo.setTextColor(if (mode == CameraMode.VIDEO) 0xFFFFCC00.toInt() else 0xFFFFFFFF.toInt())
-                updateShutterButton(recording = false)
-                if (mode == CameraMode.VIDEO && launchManager.featureCombo == null) {
-                    recorderController.prepareMediaRecorder(
-                        cameraEngine.streamManager.getVideoSize(),
-                        dynamicRangeProfile = hdrProfile
-                    )
-                }
+                applyModeUi()
                 closeAndReopen()
-                updateSnapshotButton()
             }
             sheet.show(supportFragmentManager, "quick-settings")
         }
@@ -421,7 +437,14 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
                 } else if (!recorderController.isRecording && !cameraEngine.isCaptureReady) {
                     Toast.makeText(this, "Camera is not ready", Toast.LENGTH_SHORT).show()
                 } else {
-                    recorderController.toggleRecording()
+                    if (combo == null && !recorderController.isRecording && recorderController.mediaRecorder == null) {
+                        prepareVideoRecorderIfNeeded()
+                    }
+                    if (!recorderController.isRecording && recorderController.mediaRecorder == null) {
+                        Toast.makeText(this, "Recorder is not ready (microphone permission required)", Toast.LENGTH_SHORT).show()
+                    } else {
+                        recorderController.toggleRecording()
+                    }
                 }
             }
         }
@@ -635,6 +658,20 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
         }
     }
 
+    /** Syncs the Photo/Video indicator and shutter styling with [currentMode]. */
+    private fun applyModeUi() {
+        if (!::modePhoto.isInitialized || !::modeVideo.isInitialized) return
+        val isVideo = currentMode == CameraMode.VIDEO
+        val yellow = 0xFFFFCC00.toInt()
+        val white = 0xFFFFFFFF.toInt()
+        modePhoto.setTextColor(if (isVideo) white else yellow)
+        modeVideo.setTextColor(if (isVideo) yellow else white)
+        modePhoto.setTypeface(null, if (isVideo) android.graphics.Typeface.NORMAL else android.graphics.Typeface.BOLD)
+        modeVideo.setTypeface(null, if (isVideo) android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL)
+        updateShutterButton(recording = false)
+        updateSnapshotButton()
+    }
+
     private fun updateShutterButton(recording: Boolean) {
         val drawables = btnShutter.background as? android.graphics.drawable.LayerDrawable ?: return
         val innerCircle = drawables.getDrawable(1)
@@ -676,16 +713,9 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
     private fun switchMode(mode: CameraMode) {
         if (currentMode == mode) return
         currentMode = mode
-        modePhoto.setTextColor(if (mode == CameraMode.PHOTO) 0xFFFFCC00.toInt() else 0xFFFFFFFF.toInt())
-        modeVideo.setTextColor(if (mode == CameraMode.VIDEO) 0xFFFFCC00.toInt() else 0xFFFFFFFF.toInt())
-        updateShutterButton(recording = false)
-        updateSnapshotButton()
-        if (mode == CameraMode.VIDEO && launchManager.featureCombo == null) {
-            // Encoder must match the profile the legacy session streams with (HLG/DV/HDR10), not always H.264.
-            recorderController.prepareMediaRecorder(
-                cameraEngine.streamManager.getVideoSize(), dynamicRangeProfile = launchManager.hdrProfile
-            )
-        }
+        applyModeUi()
+        // closeAndReopen opens the camera through openCamera(), which prepares the recorder for
+        // VIDEO mode before the session is configured (same path as a direct VIDEO cold start).
         closeAndReopen()
     }
 
@@ -1123,6 +1153,12 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
         setIntent(intent)
         launchManager.readFromIntent(intent)
         currentCameraId = launchManager.cameraId
+        // Only an explicit target_mode/mode overrides the live UI mode; legacy scripted intents
+        // without those extras keep whatever mode the user is currently in.
+        if (intent.hasExtra("target_mode") || intent.hasExtra("mode")) {
+            currentMode = launchManager.targetMode
+            applyModeUi()
+        }
         closeAndReopen()
     }
 
