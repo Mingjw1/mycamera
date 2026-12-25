@@ -41,6 +41,9 @@ class CameraSwitchStressTester(
         fun onCycleStart(cycle: Int, total: Int, targetCameraId: String)
         fun onCycleSuccess(cycle: Int, total: Int, targetCameraId: String, openElapsedMs: Long)
         fun onCycleFailed(cycle: Int, total: Int, targetCameraId: String, errorMsg: String)
+        fun onCycleFailed(cycle: Int, total: Int, targetCameraId: String, errorMsg: String, openElapsedMs: Long) {
+            onCycleFailed(cycle, total, targetCameraId, errorMsg)
+        }
         fun onComplete(totalCycles: Int, passed: Int, failed: Int)
     }
 
@@ -72,6 +75,7 @@ class CameraSwitchStressTester(
 
     private fun runStressLoop(config: Config) {
         var cycle = 0
+        var completedCycles = 0
         var passed = 0
         var failed = 0
         var activeCameraDevice: CameraDevice? = null
@@ -154,6 +158,7 @@ class CameraSwitchStressTester(
                 val elapsedMs = SystemClock.uptimeMillis() - startTime
 
                 if (openSuccess && currentOpenedDevice != null) {
+                    completedCycles++
                     passed++
                     activeCameraDevice = currentOpenedDevice
                     listener.onCycleSuccess(cycle, config.totalCycles, targetCameraId, elapsedMs)
@@ -168,9 +173,10 @@ class CameraSwitchStressTester(
                         activeCameraDevice = null
                     }
                 } else {
+                    completedCycles++
                     failed++
                     val reason = if (failureReason.isNotEmpty()) failureReason else "Timeout after ${OPEN_TIMEOUT_MS}ms"
-                    listener.onCycleFailed(cycle, config.totalCycles, targetCameraId, reason)
+                    listener.onCycleFailed(cycle, config.totalCycles, targetCameraId, reason, elapsedMs)
                     Log.e(TAG, "Cycle $cycle: Camera $targetCameraId open FAILED: $reason")
                     activeCameraDevice?.close()
                     activeCameraDevice = null
@@ -183,7 +189,7 @@ class CameraSwitchStressTester(
         } finally {
             activeCameraDevice?.close()
             running.set(false)
-            listener.onComplete(cycle - 1, passed, failed)
+            listener.onComplete(completedCycles, passed, failed)
             workerThread?.quitSafely()
             workerThread = null
             workerHandler = null

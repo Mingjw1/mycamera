@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Public reports: /storage/emulated/0/Documents/MyCamera_Reports/ -->
+    <external-path
+        name="my_camera_public_reports"
+        path="Documents/MyCamera_Reports/" />
+    <!-- Fallback reports: /storage/emulated/0/Android/data/<pkg>/files/reports/ -->
+    <external-files-path
+        name="my_camera_fallback_reports"
+        path="reports/" />
+    <files-path
+        name="my_camera_internal_reports"
+        path="reports/" />
+</paths>

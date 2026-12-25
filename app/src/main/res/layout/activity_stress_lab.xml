@@ -25,7 +25,7 @@
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="VTS session stress · camera switch stress · burst capture — isolated lifecycle"
+            android:text="VTS session · camera switch · HAL flush · burst — reports saved to Documents/MyCamera_Reports"
             android:textColor="#00E676"
             android:textSize="11sp"
             android:fontFamily="monospace" />
@@ -53,7 +53,7 @@
                 android:layout_marginBottom="14dp">
 
                 <TextView style="@style/TestCardTitle" android:text="TARGET CAMERA" />
-                <TextView style="@style/TestCardDesc" android:text="Camera A for VTS and switch stress; target camera for burst capture." />
+                <TextView style="@style/TestCardDesc" android:text="Target camera for VTS, switch, HAL flush and burst capture." />
                 <TextView style="@style/TestParamLabel" android:text="Camera ID" />
                 <Spinner android:id="@+id/spinner_stress_camera_id" style="@style/ComboSpinner" />
             </LinearLayout>
@@ -72,6 +72,9 @@
 
                 <TextView style="@style/TestParamLabel" android:text="Stream Format" />
                 <Spinner android:id="@+id/spinner_vts_format" style="@style/ComboSpinner" />
+
+                <TextView style="@style/TestParamLabel" android:text="Session Cycles" />
+                <Spinner android:id="@+id/spinner_vts_cycles" style="@style/ComboSpinner" />
 
                 <TextView
                     android:id="@+id/txt_vts_status"
@@ -118,6 +121,66 @@
                         android:textColor="#FFFFFF"
                         android:backgroundTint="#4E342E"
                         android:textSize="11sp" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:id="@+id/vts_report_bar"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:layout_marginTop="12dp"
+                    android:padding="12dp"
+                    android:background="@drawable/bg_report_pass"
+                    android:visibility="gone">
+
+                    <TextView
+                        android:id="@+id/txt_vts_report_banner"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="✓ TEST PASSED"
+                        android:textColor="#69F0AE"
+                        android:textSize="13sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/txt_vts_report_path"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:text="Report path: —"
+                        android:textColor="#DDDDDD"
+                        android:textSize="11sp"
+                        android:fontFamily="monospace" />
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="horizontal"
+                        android:layout_marginTop="8dp">
+
+                        <Button
+                            android:id="@+id/btn_view_vts_report"
+                            android:layout_width="0dp"
+                            android:layout_weight="1"
+                            android:layout_height="40dp"
+                            android:text="📁 查看报告目录"
+                            android:textColor="#FFFFFF"
+                            android:backgroundTint="#37474F"
+                            android:textSize="11sp"
+                            android:textStyle="bold" />
+
+                        <Button
+                            android:id="@+id/btn_share_vts_report"
+                            android:layout_width="0dp"
+                            android:layout_weight="1"
+                            android:layout_height="40dp"
+                            android:layout_marginStart="8dp"
+                            android:text="📤 分享报告"
+                            android:textColor="#FFFFFF"
+                            android:backgroundTint="#00897B"
+                            android:textSize="11sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
                 </LinearLayout>
             </LinearLayout>
 
@@ -196,6 +259,231 @@
                     android:backgroundTint="#1565C0"
                     android:textSize="12sp"
                     android:textStyle="bold" />
+
+                <LinearLayout
+                    android:id="@+id/switch_report_bar"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:layout_marginTop="12dp"
+                    android:padding="12dp"
+                    android:background="@drawable/bg_report_pass"
+                    android:visibility="gone">
+
+                    <TextView
+                        android:id="@+id/txt_switch_report_banner"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="✓ TEST PASSED"
+                        android:textColor="#69F0AE"
+                        android:textSize="13sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/txt_switch_report_path"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:text="Report path: —"
+                        android:textColor="#DDDDDD"
+                        android:textSize="11sp"
+                        android:fontFamily="monospace" />
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="horizontal"
+                        android:layout_marginTop="8dp">
+
+                        <Button
+                            android:id="@+id/btn_view_switch_report"
+                            android:layout_width="0dp"
+                            android:layout_weight="1"
+                            android:layout_height="40dp"
+                            android:text="📁 查看报告目录"
+                            android:textColor="#FFFFFF"
+                            android:backgroundTint="#37474F"
+                            android:textSize="11sp"
+                            android:textStyle="bold" />
+
+                        <Button
+                            android:id="@+id/btn_share_switch_report"
+                            android:layout_width="0dp"
+                            android:layout_weight="1"
+                            android:layout_height="40dp"
+                            android:layout_marginStart="8dp"
+                            android:text="📤 分享报告"
+                            android:textColor="#FFFFFF"
+                            android:backgroundTint="#00897B"
+                            android:textSize="11sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+                </LinearLayout>
+            </LinearLayout>
+
+            <!-- HAL Flush & In-flight Stress -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:background="@drawable/bg_test_card"
+                android:padding="16dp"
+                android:layout_marginBottom="14dp">
+
+                <TextView style="@style/TestCardTitle" android:text="03 · HAL Flush &amp; In-flight Stress" />
+                <TextView style="@style/TestCardDesc" android:text="Embedded flush_stress_test.sh: abortCaptures + immediate repeating, EV skip-preview sequences, and in-flight still captures." />
+
+                <TextView style="@style/TestParamLabel" android:text="Test Case Preset" />
+                <Spinner android:id="@+id/spinner_flush_preset" style="@style/ComboSpinner" />
+
+                <TextView
+                    android:id="@+id/txt_flush_preset_desc"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:text="TC1: 5000× abortCaptures + immediate repeating (0ms + 0..20ms jitter)"
+                    android:textColor="#80D8FF"
+                    android:textSize="11sp"
+                    android:fontFamily="monospace" />
+
+                <TextView style="@style/TestParamLabel" android:text="Cycles (1 - 100000)" />
+                <EditText
+                    android:id="@+id/edit_flush_cycles"
+                    android:layout_width="match_parent"
+                    android:layout_height="46dp"
+                    android:layout_marginTop="6dp"
+                    android:backgroundTint="#FFFFFF"
+                    android:inputType="number"
+                    android:maxLength="6"
+                    android:text="5000"
+                    android:textColor="#FFFFFF"
+                    android:textSize="13sp"
+                    android:fontFamily="monospace"
+                    android:importantForAutofill="no" />
+
+                <TextView
+                    android:id="@+id/txt_flush_status"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:text="Status: Ready"
+                    android:textColor="#AAAAAA"
+                    android:textSize="12sp"
+                    android:fontFamily="monospace" />
+
+                <ProgressBar
+                    android:id="@+id/progress_flush"
+                    style="?android:attr/progressBarStyleHorizontal"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:max="100"
+                    android:progress="0"
+                    android:visibility="gone" />
+
+                <TextView
+                    android:id="@+id/txt_flush_log"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:minHeight="88dp"
+                    android:background="@drawable/bg_log_panel"
+                    android:padding="10dp"
+                    android:text="Flush log will appear here..."
+                    android:textColor="#B0BEC5"
+                    android:textSize="11sp"
+                    android:fontFamily="monospace"
+                    android:lineSpacingExtra="2dp" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="horizontal"
+                    android:layout_marginTop="10dp">
+
+                    <Button
+                        android:id="@+id/btn_start_flush"
+                        android:layout_width="0dp"
+                        android:layout_weight="1"
+                        android:layout_height="42dp"
+                        android:text="🌊 START FLUSH STRESS"
+                        android:textColor="#FFFFFF"
+                        android:backgroundTint="#00695C"
+                        android:textSize="12sp"
+                        android:textStyle="bold" />
+
+                    <Button
+                        android:id="@+id/btn_stop_flush"
+                        android:layout_width="wrap_content"
+                        android:layout_height="42dp"
+                        android:layout_marginStart="8dp"
+                        android:text="⏹ STOP"
+                        android:textColor="#FFFFFF"
+                        android:backgroundTint="#B71C1C"
+                        android:textSize="12sp"
+                        android:textStyle="bold"
+                        android:enabled="false" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:id="@+id/flush_report_bar"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:layout_marginTop="12dp"
+                    android:padding="12dp"
+                    android:background="@drawable/bg_report_pass"
+                    android:visibility="gone">
+
+                    <TextView
+                        android:id="@+id/txt_flush_report_banner"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="✓ TEST PASSED"
+                        android:textColor="#69F0AE"
+                        android:textSize="13sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/txt_flush_report_path"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:text="Report path: —"
+                        android:textColor="#DDDDDD"
+                        android:textSize="11sp"
+                        android:fontFamily="monospace" />
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="horizontal"
+                        android:layout_marginTop="8dp">
+
+                        <Button
+                            android:id="@+id/btn_view_flush_report"
+                            android:layout_width="0dp"
+                            android:layout_weight="1"
+                            android:layout_height="40dp"
+                            android:text="📁 查看报告目录"
+                            android:textColor="#FFFFFF"
+                            android:backgroundTint="#37474F"
+                            android:textSize="11sp"
+                            android:textStyle="bold" />
+
+                        <Button
+                            android:id="@+id/btn_share_flush_report"
+                            android:layout_width="0dp"
+                            android:layout_weight="1"
+                            android:layout_height="40dp"
+                            android:layout_marginStart="8dp"
+                            android:text="📤 分享报告"
+                            android:textColor="#FFFFFF"
+                            android:backgroundTint="#00897B"
+                            android:textSize="11sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+                </LinearLayout>
             </LinearLayout>
 
             <!-- Burst Capture & Video Snapshot -->
@@ -207,7 +495,7 @@
                 android:padding="16dp"
                 android:layout_marginBottom="14dp">
 
-                <TextView style="@style/TestCardTitle" android:text="03 · Burst Capture &amp; Snapshot Test" />
+                <TextView style="@style/TestCardTitle" android:text="04 · Burst Capture &amp; Snapshot Test" />
                 <TextView style="@style/TestCardDesc" android:text="Automated still capture &amp; video snapshot testing with configurable shot count, interval, and repeating targets." />
 
                 <LinearLayout

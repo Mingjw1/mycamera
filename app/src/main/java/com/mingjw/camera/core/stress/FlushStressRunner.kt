@@ -12,6 +12,41 @@ import android.util.Log
 import android.view.Surface
 import kotlin.random.Random
 
+/** One finalized flush stress cycle, reported as soon as its abort/restart result is known. */
+data class FlushStressCycleResult(
+    val cycle: Int,
+    val elapsedMs: Long,
+    val abortElapsedMs: Long,
+    val success: Boolean,
+    val errorMsg: String? = null
+)
+
+/** Final outcome of a [FlushStressRunner] run. */
+data class FlushStressResult(
+    val outcome: String,
+    val aborted: Boolean,
+    val cycles: List<FlushStressCycleResult>,
+    val abortAvgMs: Long,
+    val abortMaxMs: Long,
+    val frames: Long,
+    val repeatLost: Long,
+    val evCycles: Int,
+    val evNoSkipCycles: Int,
+    val stillSent: Int,
+    val stillCompleted: Int,
+    val stillFailed: Int,
+    val failedFlushed: Long,
+    val failedError: Long,
+    val stallCycles: Int,
+    val cameraError: String
+)
+
+interface FlushStressListener {
+    fun onCycle(cycle: FlushStressCycleResult) {}
+    fun onProgress(cycle: Int, total: Int, frames: Long, repeatLost: Long, abortElapsedMs: Long) {}
+    fun onFinished(result: FlushStressResult) {}
+}
+
 /**
  * Runs a [FlushStressCommand] on the open session, on the camera thread ([handler]): every cycle ends with
  * abortCaptures() (the HAL flush) and the repeating request sent again right away, so requests and results
@@ -37,7 +72,8 @@ class FlushStressRunner(
     private val repeatingTargets: List<Surface>,
     private val stillSurface: Surface?,
     private val repeatCallback: CameraCaptureSession.CaptureCallback,
-    private val onFinished: () -> Unit
+    private val onFinished: () -> Unit,
+    private val listener: FlushStressListener? = null
 ) {
     private companion object {
         const val EV_FRAME_NUMBER = "com.lenovo.moto.postproc.ev_frame_number"
@@ -82,6 +118,10 @@ class FlushStressRunner(
     private var stillSent = 0
     private var stillCompleted = 0
     private var stillFailed = 0
+    private val cycleResults = mutableListOf<FlushStressCycleResult>()
+    private var cycleStartedAt = 0L
+    private var currentAbortElapsedMs = 0L
+    private var currentCycleFinalized = true
 
     private val callback = object : CameraCaptureSession.CaptureCallback() {
         override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
@@ -89,6 +129,7 @@ class FlushStressRunner(
             repeatCallback.onCaptureCompleted(session, request, result)
             if (awaitingRestart && request.tag == restartToken) {
                 awaitingRestart = false
+                finalizeCurrentCycle(success = true, error = null)
                 nextCycle()
             }
         }
@@ -144,6 +185,9 @@ class FlushStressRunner(
             return
         }
         cycle++
+        cycleStartedAt = SystemClock.uptimeMillis()
+        currentAbortElapsedMs = 0L
+        currentCycleFinalized = false
         lostAtCycleStart = repeatLost
         try {
             if (cmd.capturesStill(cycle) && stillSurface != null) {
@@ -175,6 +219,7 @@ class FlushStressRunner(
             val start = SystemClock.uptimeMillis()
             session.abortCaptures()
             val elapsed = SystemClock.uptimeMillis() - start
+            currentAbortElapsedMs = elapsed
             abortCount++
             abortTotalMs += elapsed
             abortMaxMs = maxOf(abortMaxMs, elapsed)
@@ -189,7 +234,13 @@ class FlushStressRunner(
         if (cycle % PROGRESS_EVERY == 0) {
             Log.i(tag, "tag=${cmd.tag} progress cycle=$cycle/${cmd.cycles} frames=$frames repeat_lost=$repeatLost")
         }
+        try {
+            listener?.onProgress(cycle, cmd.cycles, frames, repeatLost, currentAbortElapsedMs)
+        } catch (t: Throwable) {
+            Log.w(tag, "tag=${cmd.tag} progress listener failed: ${t.javaClass.simpleName}: ${t.message}")
+        }
         if (cycle >= cmd.cycles) {
+            finalizeCurrentCycle(success = true, error = null)
             stopped = true
             handler.postDelayed({ finish("done") }, SUMMARY_DELAY_MS)
             return
@@ -201,6 +252,7 @@ class FlushStressRunner(
                 awaitingRestart = false
                 stallCycles++
                 Log.w(tag, "tag=${cmd.tag} cycle=$cycle stall: no repeating result ${STALL_MS}ms after the abort")
+                finalizeCurrentCycle(success = false, error = "No repeating result ${STALL_MS}ms after abort")
                 nextCycle()
             }
         }, STALL_MS)
@@ -247,12 +299,33 @@ class FlushStressRunner(
         to.set(key, from.get(key))
     }
 
+    private fun finalizeCurrentCycle(success: Boolean, error: String?) {
+        if (currentCycleFinalized || cycle <= 0) return
+        currentCycleFinalized = true
+        val record = FlushStressCycleResult(
+            cycle = cycle,
+            elapsedMs = (SystemClock.uptimeMillis() - cycleStartedAt).coerceAtLeast(0L),
+            abortElapsedMs = currentAbortElapsedMs,
+            success = success,
+            errorMsg = error
+        )
+        cycleResults.add(record)
+        try {
+            listener?.onCycle(record)
+        } catch (t: Throwable) {
+            Log.w(tag, "tag=${cmd.tag} cycle listener failed: ${t.javaClass.simpleName}: ${t.message}")
+        }
+    }
+
     private fun finish(outcome: String) {
         if (finished) {
             return
         }
         finished = true
         stopped = true
+        if (!currentCycleFinalized) {
+            finalizeCurrentCycle(success = false, error = outcome)
+        }
         previewBuilder.set(CaptureRequest.CONTROL_CAPTURE_INTENT, originalIntent)
         previewBuilder.setTag(null)
         try {
@@ -266,6 +339,29 @@ class FlushStressRunner(
             "frames=$frames repeat_lost=$repeatLost ev_cycles=$evCycles ev_no_skip_cycles=$evNoSkipCycles " +
             "still=$stillSent/$stillCompleted/$stillFailed failed_flushed=$failedFlushed failed_error=$failedError " +
             "stall_cycles=$stallCycles camera_error=$cameraError")
+        val result = FlushStressResult(
+            outcome = outcome,
+            aborted = outcome != "done",
+            cycles = cycleResults.toList(),
+            abortAvgMs = abortAvg,
+            abortMaxMs = abortMaxMs,
+            frames = frames,
+            repeatLost = repeatLost,
+            evCycles = evCycles,
+            evNoSkipCycles = evNoSkipCycles,
+            stillSent = stillSent,
+            stillCompleted = stillCompleted,
+            stillFailed = stillFailed,
+            failedFlushed = failedFlushed,
+            failedError = failedError,
+            stallCycles = stallCycles,
+            cameraError = cameraError
+        )
+        try {
+            listener?.onFinished(result)
+        } catch (t: Throwable) {
+            Log.w(tag, "tag=${cmd.tag} finish listener failed: ${t.javaClass.simpleName}: ${t.message}")
+        }
         onFinished()
     }
 }
