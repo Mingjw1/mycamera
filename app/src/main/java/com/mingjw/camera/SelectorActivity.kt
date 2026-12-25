@@ -22,6 +22,7 @@ import android.widget.Button
 import android.widget.CheckBox
 import android.widget.ImageButton
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.Spinner
 import android.widget.Switch
 import android.widget.TextView
@@ -68,6 +69,8 @@ class SelectorActivity : AppCompatActivity() {
     // Card 1
     private lateinit var spinnerCameraId: Spinner
     private lateinit var txtDeviceSetup: TextView
+    private lateinit var txtOutputSizeSummary: TextView
+    private lateinit var btnShowOutputSizes: Button
     private lateinit var txtComboSummary: TextView
     private lateinit var btnToggleComboAdvanced: Button
     private lateinit var layoutAdvancedCombo: LinearLayout
@@ -161,6 +164,8 @@ class SelectorActivity : AppCompatActivity() {
         // Card 1
         spinnerCameraId = findViewById(R.id.spinner_camera_id)
         txtDeviceSetup = findViewById(R.id.txt_device_setup)
+        txtOutputSizeSummary = findViewById(R.id.txt_output_size_summary)
+        btnShowOutputSizes = findViewById(R.id.btn_show_output_sizes)
         txtComboSummary = findViewById(R.id.txt_combo_summary)
         btnToggleComboAdvanced = findViewById(R.id.btn_toggle_combo_advanced)
         layoutAdvancedCombo = findViewById(R.id.layout_advanced_combo)
@@ -240,6 +245,7 @@ class SelectorActivity : AppCompatActivity() {
 
         btnOpenCameraCard.setOnClickListener { openCamera() }
         btnOpen.setOnClickListener { openCamera() }
+        btnShowOutputSizes.setOnClickListener { showAllOutputSizes() }
         val copyAction = View.OnLongClickListener {
             currentCombo?.let {
                 val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -396,6 +402,8 @@ class SelectorActivity : AppCompatActivity() {
 
     private fun loadCatalog(cameraId: String) {
         txtSupport.text = "loading catalog…"
+        txtOutputSizeSummary.text = "Loading HAL output sizes…"
+        btnShowOutputSizes.isEnabled = false
         io.execute {
             val cat = try { ComboCatalog.query(cameraManager, cameraId) } catch (e: Exception) { null }
             ui.post {
@@ -413,6 +421,10 @@ class SelectorActivity : AppCompatActivity() {
     private fun bindCatalog(cat: Catalog) {
         catalog = cat
         txtDeviceSetup.text = "CameraDeviceSetup: ${if (cat.deviceSetupSupported) "available" else "UNAVAILABLE"}"
+        val sizeCount = cat.outputSizeGroups.sumOf { it.sizes.size }
+        txtOutputSizeSummary.text =
+            "HAL outputs: ${cat.outputSizeGroups.size} format/consumer groups, $sizeCount size entries"
+        btnShowOutputSizes.isEnabled = cat.outputSizeGroups.isNotEmpty()
 
         if (cat.shapes.isEmpty()) {
             Toast.makeText(this, "HAL reports no mandatory combinations — use Legacy setup", Toast.LENGTH_LONG).show()
@@ -461,6 +473,37 @@ class SelectorActivity : AppCompatActivity() {
         } else {
             buildRows(cat.shapes[0])
         }
+    }
+
+    private fun showAllOutputSizes() {
+        val groups = catalog?.outputSizeGroups.orEmpty()
+        if (groups.isEmpty()) {
+            Toast.makeText(this, "No HAL output sizes were reported for this camera.", Toast.LENGTH_LONG).show()
+            return
+        }
+
+        val cameraId = cameraIds.getOrNull(spinnerCameraId.selectedItemPosition) ?: "unknown"
+        val report = "Camera ID: $cameraId\n" +
+            "Output groups: ${groups.size}, size entries: ${groups.sumOf { it.sizes.size }}\n\n" +
+            ComboCatalog.formatOutputSizeGroups(groups)
+        val content = ScrollView(this).apply {
+            addView(TextView(this@SelectorActivity).apply {
+                text = report
+                textSize = 12f
+                setTextColor(0xFFE0E0E0.toInt())
+                setPadding(24, 16, 24, 16)
+            })
+        }
+        AlertDialog.Builder(this)
+            .setTitle("HAL output resolutions · Camera $cameraId")
+            .setView(content)
+            .setPositiveButton("Copy") { _, _ ->
+                val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                clipboard.setPrimaryClip(ClipData.newPlainText("Camera $cameraId output sizes", report))
+                Toast.makeText(this, "HAL output sizes copied.", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("Close", null)
+            .show()
     }
 
     /** Re-applies the saved per-stream choices + stabilization after the rows for the saved shape were built. */
@@ -629,10 +672,14 @@ class SelectorActivity : AppCompatActivity() {
         ui.postDelayed(queryRunnable, 250)   // debounce: isSessionConfigurationSupported costs ms per call
     }
 
-    /** Queries the PHOTO combo and, when VIDEO mode would add a recorder stream, that effective combo too. */
+    /** Queries the PHOTO combo and the effective VIDEO combo (recorder + snapshot still) too. */
     private fun runSupportQuery() {
         val combo = currentCombo ?: return
-        val videoCombo = selectedVideoSize()?.let { combo.withVideoStream(it) }?.takeIf { it !== combo }
+        val withVideo = selectedVideoSize()?.let { combo.withVideoStream(it) } ?: combo
+        val snapshotSize = withVideo.streams.firstOrNull { it.role == StreamRole.STILL }?.size
+            ?: catalog?.jpegSizes?.let { VideoSizePolicy.choose(it, 4.0 / 3.0, maxWidth = 4032) { true } }
+        val videoCombo = (snapshotSize?.let { withVideo.withStillStream(it) } ?: withVideo)
+            .takeIf { it !== combo }
         val seq = ++querySeq
         io.execute {
             val result = supportQuery.check(combo)
@@ -652,8 +699,10 @@ class SelectorActivity : AppCompatActivity() {
         val (photoText, color) = verdict(result)
         val lines = mutableListOf("HAL claims support: $photoText  (isSessionConfigurationSupported)")
         if (videoCombo != null && videoResult != null) {
-            val added = videoCombo.streams.first { it.role == StreamRole.VIDEO }
-            lines += "VIDEO mode (+${added.toItsToken()}@recorder): ${verdict(videoResult).first}"
+            val base = currentCombo?.streams.orEmpty()
+            val added = videoCombo.streams.filter { candidate -> base.none { it == candidate } }
+            val suffix = added.joinToString("+") { "${it.toItsToken()}@${it.consumer.token}" }
+            lines += "VIDEO mode (+$suffix): ${verdict(videoResult).first}"
         }
         txtSupport.text = lines.joinToString("\n")
         txtSupport.setTextColor(color)

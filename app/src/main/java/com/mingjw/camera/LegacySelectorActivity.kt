@@ -125,10 +125,24 @@ class LegacySelectorActivity : AppCompatActivity() {
     private fun updateResolutions(cameraId: String) {
         try {
             val chars = cameraManager.getCameraCharacteristics(cameraId)
-            val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: return
+            val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+            val mapMax = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP_MAXIMUM_RESOLUTION)
+            } else null
+            if (map == null && mapMax == null) return
+
+            fun getSizes(getter: (android.hardware.camera2.params.StreamConfigurationMap) -> Array<Size>?): List<Size> {
+                val s1 = map?.let(getter)?.toList().orEmpty()
+                val s2 = mapMax?.let(getter)?.toList().orEmpty()
+                return (s1 + s2).distinct().sortedWith(
+                    compareByDescending<Size> { it.width.toLong() * it.height }
+                        .thenByDescending { it.width }
+                        .thenByDescending { it.height }
+                )
+            }
 
             // Preview Resolutions (SurfaceTexture)
-            val previewSizes = map.getOutputSizes(SurfaceTexture::class.java)?.sortedByDescending { it.width * it.height } ?: emptyList()
+            val previewSizes = getSizes { it.getOutputSizes(SurfaceTexture::class.java) }
             val previewDisplayList = previewSizes.map { "${it.width}x${it.height} (${getRatioString(it)})" }
 
             val previewAdapter = ArrayAdapter(this, android.R.layout.simple_spinner_item, previewDisplayList)
@@ -136,7 +150,7 @@ class LegacySelectorActivity : AppCompatActivity() {
             spinnerPreviewRes.adapter = previewAdapter
 
             // Capture Resolutions (ImageFormat.JPEG)
-            val captureSizes = map.getOutputSizes(ImageFormat.JPEG)?.sortedByDescending { it.width * it.height } ?: emptyList()
+            val captureSizes = getSizes { it.getOutputSizes(ImageFormat.JPEG) }
             val captureDisplayList = captureSizes.map { "${it.width}x${it.height} (${getRatioString(it)})" }
 
             val captureAdapter = ArrayAdapter(this, android.R.layout.simple_spinner_item, captureDisplayList)

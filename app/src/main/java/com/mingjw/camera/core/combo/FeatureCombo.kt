@@ -86,6 +86,9 @@ data class FeatureCombo(
     fun toSpecString() = streams.joinToString("+") { it.toSpecToken() }
     fun hasVideoStream() = streams.any { it.role == StreamRole.VIDEO }
 
+    fun rawAnalysisStream(): StreamSpec? =
+        streams.firstOrNull { it.format == ImageFormat.RAW_SENSOR && it.role == StreamRole.ANALYSIS }
+
     /** The dynamic-range profile a stream is configured with: the combo's profile if the stream opts in, else STANDARD. */
     fun streamProfile(spec: StreamSpec): Long = if (spec.hlg10) dynamicRangeProfile else STANDARD_PROFILE
 
@@ -110,6 +113,21 @@ data class FeatureCombo(
             streams.any { it.format == ImageFormat.PRIVATE && it.hlg10 }
         val video = StreamSpec(ImageFormat.PRIVATE, size, StreamRole.VIDEO, ConsumerType.MEDIA_RECORDER, Formats.STREAM_USE_CASE_DEFAULT, hlg10)
         val newStreams = streams.toMutableList().apply { add(lastPriv + 1, video) }
+        return copy(streams = newStreams)
+    }
+
+    /**
+     * Adds a JPEG still stream for snapshots taken while recording. Analysis streams stay last,
+     * matching the preview + recording + JPEG + analysis shape used by [ExtraComboPreset].
+     * Returns this combo unchanged if it already has a STILL stream.
+     */
+    fun withStillStream(size: Dim): FeatureCombo {
+        if (streams.any { it.role == StreamRole.STILL }) return this
+        val insertAt = streams.indexOfFirst { it.role == StreamRole.ANALYSIS }.let {
+            if (it >= 0) it else streams.size
+        }
+        val still = StreamSpec(ImageFormat.JPEG, size, StreamRole.STILL, ConsumerType.IMAGE_READER)
+        val newStreams = streams.toMutableList().apply { add(insertAt, still) }
         return copy(streams = newStreams)
     }
 

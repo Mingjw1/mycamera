@@ -74,4 +74,18 @@ class ComboCatalogMergeTest {
         assertEquals(setOf(CatalogSource.ULTRA_HDR), shapes[1].sources)
         assertEquals("priv+jpeg_r  [Ultra HDR]", shapes[1].label())
     }
+
+    @Test
+    fun preservesPortraitSizesAndOrdersTiesByDimensions() {
+        val fhdPortrait = Dim(1080, 1920)
+        val square = Dim(1080, 1080)
+        val raw = listOf(
+            RawCombo(listOf(s(ImageFormat.PRIVATE, fhdPortrait, fhd, square)), false, CatalogSource.MANDATORY)
+        )
+        val shapes = ComboCatalogMerge.merge(raw)
+        assertEquals(1, shapes.size)
+        // Area order: fhd & fhdPortrait (2073600) > square (1166400).
+        // Tie-breaker between fhd (1920x1080) and fhdPortrait (1080x1920): width 1920 > width 1080.
+        assertEquals(listOf(fhd, fhdPortrait, square), shapes[0].streams[0].sizes)
+    }
 }

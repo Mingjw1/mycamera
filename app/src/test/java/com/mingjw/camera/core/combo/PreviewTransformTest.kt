@@ -103,4 +103,35 @@ class PreviewTransformTest {
         assertEquals(1f, t.scaleY, eps)
         assertEquals(0f, t.rotation, eps)
     }
+
+    @Test
+    fun portraitBufferWidthSmallerThanHeightProducesUprightCropWithoutDistortion() {
+        // When buffer is delivered as 1080x1920 (width < height) into 1080x1920 view:
+        val t = PreviewTransform.centerCrop(viewWidth = 1080, viewHeight = 1920, bufferWidth = 1080, bufferHeight = 1920, displayRotation = 0)
+        assertEquals(1f, t.scaleX, eps)
+        assertEquals(1f, t.scaleY, eps)
+        assertEquals(0f, t.rotation, eps)
+
+        // And coverSize should yield exact dimensions without swapping them:
+        assertEquals(Dim(1080, 1920), PreviewTransform.coverSize(1080, 1920, 1080, 1920, 0))
+    }
+
+    @Test
+    fun portraitBufferIntoShorterCanvasCropsWithoutChangingAspectRatio() {
+        // A 1080x1920 stream covers a 1080x1440 canvas by cropping vertically, not stretching.
+        val t = PreviewTransform.centerCrop(1080, 1440, 1080, 1920, 0)
+        assertEquals(1f, t.scaleX, eps)
+        assertEquals(1920f / 1440f, t.scaleY, eps)
+        assertEquals(0f, t.rotation, eps)
+        assertEquals(Dim(1080, 1920), PreviewTransform.coverSize(1080, 1440, 1080, 1920, 0))
+    }
+
+    @Test
+    fun squareBufferScalesUniformly() {
+        val t = PreviewTransform.centerCrop(viewWidth = 1080, viewHeight = 1920, bufferWidth = 1080, bufferHeight = 1080, displayRotation = 0)
+        // 1080x1080 into 1080x1920 view: cover = 1920/1080 = 1.777f.
+        assertEquals(1920f / 1080f, t.scaleX, eps)
+        assertEquals(1f, t.scaleY, eps)
+        assertEquals(Dim(1920, 1920), PreviewTransform.coverSize(1080, 1920, 1080, 1080, 0))
+    }
 }

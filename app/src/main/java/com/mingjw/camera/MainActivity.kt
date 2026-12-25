@@ -258,7 +258,8 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
     }
 
     /** UI thread. Replaces the placeholder icon with a real (untinted) thumbnail. */
-    private fun showThumbnail(bitmap: android.graphics.Bitmap) {
+    private fun showThumbnail(bitmap: android.graphics.Bitmap?) {
+        if (bitmap == null) return
         imgThumbnail.imageTintList = null
         imgThumbnail.setImageBitmap(bitmap)
     }
@@ -284,6 +285,7 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
             activity = this,
             mediaRepo = mediaRepo,
             onRecordingStateChanged = { recording ->
+                cameraEngine.setRecordingActive(recording)
                 updateShutterButton(recording)
                 updateSnapshotButton()
                 if (recording) {
@@ -416,6 +418,8 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
                 if (combo != null && recorderController.mediaRecorder == null) {
                     // VIDEO stream fell back to an off-screen Surface (no encoder) — nothing to record into.
                     Toast.makeText(this, "No recorder prepared for this combination", Toast.LENGTH_SHORT).show()
+                } else if (!recorderController.isRecording && !cameraEngine.isCaptureReady) {
+                    Toast.makeText(this, "Camera is not ready", Toast.LENGTH_SHORT).show()
                 } else {
                     recorderController.toggleRecording()
                 }
@@ -761,9 +765,10 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
                 val image = reader.acquireNextImage() ?: return@setRoleImageListener
                 Log.i(CaptureTestCommand.LOG_TAG, "still image ${image.width}x${image.height} format=${image.format} ts=${image.timestamp}")
                 val bytes = ImageUtils.imageToByteArray(image)
+                val imgFormat = image.format
                 image.close()
                 val shotTag = Regex("""tag=([^\s]+)""").find(label)?.groupValues?.get(1)
-                mediaRepo.saveImage(bytes, shotTag) { bitmap ->
+                mediaRepo.saveImage(bytes, shotTag, imgFormat) { bitmap ->
                     runOnUiThread {
                         showThumbnail(bitmap)
                         onSaved?.invoke()
@@ -778,10 +783,11 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
             val image = reader.acquireNextImage() ?: return@setupImageReader
             Log.i(CaptureTestCommand.LOG_TAG, "still image ${image.width}x${image.height} format=${image.format} ts=${image.timestamp}")
             val bytes = ImageUtils.imageToByteArray(image)
+            val imgFormat = image.format
             image.close()
             
             val shotTag = Regex("""tag=([^\s]+)""").find(label)?.groupValues?.get(1)
-                mediaRepo.saveImage(bytes, shotTag) { bitmap ->
+            mediaRepo.saveImage(bytes, shotTag, imgFormat) { bitmap ->
                 runOnUiThread {
                     showThumbnail(bitmap)
                     onSaved?.invoke()
@@ -834,10 +840,11 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
                 }
             }
         }
+        val shotTag = Regex("""tag=([^\s]+)""").find(label)?.groupValues?.get(1)
         coordinator = RawCaptureCoordinator(
             onComplete = { image, result ->
                 clearTimeout()
-                mediaRepo.saveRaw(image, characteristics, result, rawFormat) { saved -> finish(saved) }
+                mediaRepo.saveRaw(image, characteristics, result, rawFormat, shotTag) { saved -> finish(saved) }
             },
             onDiscardImage = { it.close() },
             onTimeout = { finish(saved = false, timedOut = true) }
@@ -1263,9 +1270,16 @@ class MainActivity : AppCompatActivity(), CameraEngine.EngineListener {
         )
 
         launchManager.burstCommand?.let { cmd ->
-            mainHandler.postDelayed({
-                if (cameraEngine.isCaptureReady) runCaptureTest(cmd)
-            }, cmd.delayMs)
+            fun scheduleBurst(retriesLeft: Int) {
+                if (cameraEngine.isCaptureReady) {
+                    runCaptureTest(cmd)
+                } else if (retriesLeft > 0) {
+                    mainHandler.postDelayed({ scheduleBurst(retriesLeft - 1) }, 150)
+                } else {
+                    Log.w(CaptureTestCommand.LOG_TAG, "tag=${cmd.tag} start skipped: camera not ready after wait")
+                }
+            }
+            mainHandler.postDelayed({ scheduleBurst(25) }, cmd.delayMs)
         }
     }
 

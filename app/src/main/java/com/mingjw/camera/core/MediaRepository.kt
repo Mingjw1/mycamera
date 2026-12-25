@@ -72,19 +72,20 @@ internal fun runRawCleanup(action: () -> Unit, onFailure: (Exception) -> Unit) {
 class MediaRepository(private val context: Context) {
 
     /**
-     * Saves raw JPEG bytes to DCIM/MyCamera.
+     * Saves raw image bytes to DCIM/MyCamera or Documents/MyCamera according to format.
      */
-    fun saveImage(bytes: ByteArray, tag: String? = null, format: Int = ImageFormat.JPEG, callback: (Bitmap) -> Unit) {
+    fun saveImage(bytes: ByteArray, tag: String? = null, format: Int = ImageFormat.JPEG, callback: (Bitmap?) -> Unit) {
         val ext = when (format) {
             0x1005 -> "_hdr.jpg" // JPEG_R (Ultra HDR)
             0x48454946 -> ".heic" // HEIC
-            ImageFormat.RAW_SENSOR -> ".dng"
+            ImageFormat.RAW_SENSOR -> ".raw"
             ImageFormat.YUV_420_888 -> ".yuv"
             else -> ".jpg"
         }
         val mime = when (format) {
             0x48454946 -> "image/heic"
             ImageFormat.RAW_SENSOR -> "image/x-adobe-dng"
+            ImageFormat.YUV_420_888 -> "image/x-raw"
             else -> "image/jpeg"
         }
         val cleanTag = tag?.replace(Regex("[^a-zA-Z0-9_-]"), "_")?.takeIf { it.isNotBlank() }
@@ -119,7 +120,16 @@ class MediaRepository(private val context: Context) {
             ""
         }
 
-        val uri = context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+        val uri = try {
+            context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+        } catch (e: Exception) {
+            Log.w("MediaRepository", "Insert into Images.Media failed, falling back to Files", e)
+            try {
+                context.contentResolver.insert(MediaStore.Files.getContentUri("external"), values)
+            } catch (e2: Exception) {
+                null
+            }
+        }
         if (uri == null) {
             Log.e(CaptureTestCommand.LOG_TAG, "image save failed: no MediaStore entry for $filename")
         }
@@ -151,9 +161,12 @@ class MediaRepository(private val context: Context) {
         image: Image,
         characteristics: CameraCharacteristics,
         result: TotalCaptureResult,
+        tag: String? = null,
         callback: (Boolean) -> Unit
     ) {
-        val filename = RawMediaSpec.fileName(System.currentTimeMillis())
+        val cleanTag = tag?.replace(Regex("[^a-zA-Z0-9_-]"), "_")?.takeIf { it.isNotBlank() }
+        val baseName = RawMediaSpec.fileName(System.currentTimeMillis())
+        val filename = if (cleanTag != null) "${cleanTag}_$baseName" else baseName
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, filename)
             put(MediaStore.MediaColumns.MIME_TYPE, RawMediaSpec.MIME_TYPE)
@@ -165,6 +178,9 @@ class MediaRepository(private val context: Context) {
 
         var uri: Uri? = null
         var saved = false
+        var exportFile: File? = null
+        var fileSize = 0L
+        var sha256 = ""
         try {
             uri = context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
                 ?: throw IllegalStateException("no MediaStore entry for $filename")
@@ -178,8 +194,37 @@ class MediaRepository(private val context: Context) {
                 values.put(MediaStore.MediaColumns.IS_PENDING, 0)
                 context.contentResolver.update(uri, values, null, null)
             }
+
+            // Export copy to app-specific external storage for reliable adb pull
+            try {
+                val exportDir = context.getExternalFilesDir("captures")
+                if (exportDir != null) {
+                    exportDir.mkdirs()
+                    val f = File(exportDir, filename)
+                    context.contentResolver.openInputStream(uri)?.use { input ->
+                        f.outputStream().use { fos ->
+                            input.copyTo(fos)
+                        }
+                    }
+                    exportFile = f
+                    fileSize = f.length()
+                    val digest = java.security.MessageDigest.getInstance("SHA-256")
+                    f.inputStream().use { fis ->
+                        val buf = ByteArray(65536)
+                        var read: Int
+                        while (fis.read(buf).also { read = it } > 0) {
+                            digest.update(buf, 0, read)
+                        }
+                    }
+                    sha256 = digest.digest().joinToString("") { "%02x".format(it) }
+                }
+            } catch (e: Exception) {
+                Log.w("MediaRepository", "Failed to write export copy for DNG", e)
+            }
+
             saved = true
             Log.i(CaptureTestCommand.LOG_TAG, "raw image saved $filename uri=$uri")
+            Log.i(CaptureTestCommand.LOG_TAG, "image saved $filename bytes=$fileSize sha256=$sha256 exportPath=${exportFile?.absolutePath ?: "none"} uri=$uri")
         } catch (e: Exception) {
             Log.e("MediaRepository", "RAW save failed", e)
             Log.e(CaptureTestCommand.LOG_TAG, "raw image save failed $filename: ${e.message}")
@@ -196,21 +241,28 @@ class MediaRepository(private val context: Context) {
     fun saveRawBuffer(
         image: Image,
         characteristics: CameraCharacteristics,
+        tag: String? = null,
         callback: (Boolean) -> Unit
     ) {
         var uri: Uri? = null
         var filename: String? = null
         var saved = false
+        var exportFile: File? = null
+        var fileSize = 0L
+        var sha256 = ""
         try {
             val plane = image.planes.firstOrNull()
                 ?: throw IllegalArgumentException("RAW image has no planes")
-            filename = RawMediaSpec.rawFileName(
+            val baseName = RawMediaSpec.rawFileName(
                 image.width,
                 image.height,
                 plane.rowStride,
                 RawMediaSpec.getCfaName(characteristics),
                 System.currentTimeMillis()
             )
+            val cleanTag = tag?.replace(Regex("[^a-zA-Z0-9_-]"), "_")?.takeIf { it.isNotBlank() }
+            filename = if (cleanTag != null) "${cleanTag}_$baseName" else baseName
+
             val values = ContentValues().apply {
                 put(MediaStore.MediaColumns.DISPLAY_NAME, filename)
                 put(MediaStore.MediaColumns.MIME_TYPE, RawMediaSpec.RAW_MIME_TYPE)
@@ -230,21 +282,53 @@ class MediaRepository(private val context: Context) {
             }
             uri = context.contentResolver.insert(MediaStore.Files.getContentUri("external"), values)
                 ?: throw IllegalStateException("no MediaStore entry for $filename")
+
+            val rowStride = plane.rowStride
+            val rowDataSize = image.width.toLong() * plane.pixelStride
+            val expectedSize = rowStride.toLong() * image.height
+            val minimumDataSize = (image.height - 1L) * rowStride + rowDataSize
+
             context.contentResolver.openOutputStream(uri)?.use { output ->
-                val rowStride = plane.rowStride
-                val rowDataSize = image.width.toLong() * plane.pixelStride
-                val expectedSize = rowStride.toLong() * image.height
-                val minimumDataSize = (image.height - 1L) * rowStride + rowDataSize
                 writeRawBuffer(plane.buffer, expectedSize, minimumDataSize, output)
             } ?: throw IllegalStateException("cannot open output stream for $uri")
+
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 val published = ContentValues().apply {
                     put(MediaStore.MediaColumns.IS_PENDING, 0)
                 }
                 requireRawPublication(context.contentResolver.update(uri, published, null, null))
             }
+
+            // Export copy to app-specific external storage for reliable adb pull
+            try {
+                val exportDir = context.getExternalFilesDir("captures")
+                if (exportDir != null) {
+                    exportDir.mkdirs()
+                    val f = File(exportDir, filename)
+                    context.contentResolver.openInputStream(uri)?.use { input ->
+                        f.outputStream().use { fos ->
+                            input.copyTo(fos)
+                        }
+                    }
+                    exportFile = f
+                    fileSize = f.length()
+                    val digest = java.security.MessageDigest.getInstance("SHA-256")
+                    f.inputStream().use { fis ->
+                        val buf = ByteArray(65536)
+                        var read: Int
+                        while (fis.read(buf).also { read = it } > 0) {
+                            digest.update(buf, 0, read)
+                        }
+                    }
+                    sha256 = digest.digest().joinToString("") { "%02x".format(it) }
+                }
+            } catch (e: Exception) {
+                Log.w("MediaRepository", "Failed to write export copy for RAW", e)
+            }
+
             saved = true
             Log.i(CaptureTestCommand.LOG_TAG, "HAL RAW saved $filename uri=$uri")
+            Log.i(CaptureTestCommand.LOG_TAG, "image saved $filename bytes=$fileSize sha256=$sha256 exportPath=${exportFile?.absolutePath ?: "none"} uri=$uri")
         } catch (e: Exception) {
             Log.e("MediaRepository", "HAL RAW save failed", e)
             Log.e(CaptureTestCommand.LOG_TAG, "HAL RAW save failed ${filename ?: "<unknown>"}: ${e.message}")
@@ -273,11 +357,12 @@ class MediaRepository(private val context: Context) {
         characteristics: CameraCharacteristics,
         result: TotalCaptureResult,
         format: RawFormat,
+        tag: String? = null,
         callback: (Boolean) -> Unit
     ) {
         when (format) {
-            RawFormat.RAW -> saveRawBuffer(image, characteristics, callback)
-            RawFormat.DNG -> saveDng(image, characteristics, result, callback)
+            RawFormat.RAW -> saveRawBuffer(image, characteristics, tag, callback)
+            RawFormat.DNG -> saveDng(image, characteristics, result, tag, callback)
         }
     }
 
@@ -286,13 +371,16 @@ class MediaRepository(private val context: Context) {
      * 50 MB bitmap for a 52 dp button) and rotated per the JPEG's EXIF orientation, since HALs
      * may honour JPEG_ORIENTATION with metadata rather than by rotating pixels.
      */
-    private fun decodeThumbnail(bytes: ByteArray): Bitmap {
+    private fun decodeThumbnail(bytes: ByteArray): Bitmap? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+            return null
+        }
         val opts = BitmapFactory.Options().apply {
             inSampleSize = ThumbnailPolicy.sampleSizeFor(bounds.outWidth, bounds.outHeight, THUMBNAIL_MAX_SIDE)
         }
-        val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+        val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) ?: return null
         val exif = try { ExifInterface(ByteArrayInputStream(bytes)) } catch (e: Exception) { null }
         val orientation = exif?.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
             ?: ExifInterface.ORIENTATION_NORMAL

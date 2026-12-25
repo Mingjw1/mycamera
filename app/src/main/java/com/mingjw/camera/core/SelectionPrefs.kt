@@ -14,6 +14,12 @@ class SelectionPrefs(context: Context) {
 
     data class Saved(val combo: FeatureCombo, val videoSize: Dim?)
 
+    var rawFormat: RawFormat
+        get() = RawFormat.fromCode(prefs.getString("raw_format_selection", RawFormat.DNG.code))
+        set(value) {
+            prefs.edit().putString("raw_format_selection", value.code).apply()
+        }
+
     val lastCameraId: String? get() = prefs.getString("last_camera", null)
 
     fun save(combo: FeatureCombo, videoSize: Dim?) {

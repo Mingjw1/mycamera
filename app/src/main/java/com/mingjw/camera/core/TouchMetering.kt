@@ -37,8 +37,10 @@ object TouchMetering {
         if (viewWidth <= 0 || viewHeight <= 0 || bufferWidth <= 0 || bufferHeight <= 0) return Point(0.5f, 0.5f)
         // Upright content size on screen (same as PreviewTransform.coverSize).
         val landscape = displayRotation == 90 || displayRotation == 270
-        val contentW = if (landscape) bufferWidth.toFloat() else bufferHeight.toFloat()
-        val contentH = if (landscape) bufferHeight.toFloat() else bufferWidth.toFloat()
+        val longSide = maxOf(bufferWidth, bufferHeight).toFloat()
+        val shortSide = minOf(bufferWidth, bufferHeight).toFloat()
+        val contentW = if (landscape) longSide else shortSide
+        val contentH = if (landscape) shortSide else longSide
         val cover = max(viewWidth / contentW, viewHeight / contentH)
         var u = ((x - viewWidth / 2f) / (contentW * cover) + 0.5f).coerceIn(0f, 1f)
         val v = ((y - viewHeight / 2f) / (contentH * cover) + 0.5f).coerceIn(0f, 1f)

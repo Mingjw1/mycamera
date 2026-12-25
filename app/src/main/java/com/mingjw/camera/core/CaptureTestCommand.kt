@@ -80,9 +80,12 @@ data class ShotOptions(
     val iso: Int = DEFAULT_ISO,
     val captureIntent: Int? = null,
     val vendorKey: String? = null,
-    val vendorValue: String? = null
+    val vendorValue: String? = null,
+    val rawFormatOverride: RawFormat? = null
 ) {
     enum class FlashMode { OFF, ALWAYS, SINGLE, AUTO }
+
+    fun resolveRawFormat(preference: RawFormat): RawFormat = rawFormatOverride ?: preference
 
     /** One line for the "CaptureTest" logs: only what differs from a plain still request. */
     fun describe(): String = buildList {
@@ -127,7 +130,8 @@ data class ShotOptions(
                 iso = if (iso > 0) iso else DEFAULT_ISO,
                 captureIntent = getString("intent")?.lowercase()?.let { INTENTS[it] },
                 vendorKey = getString("vendor_key")?.takeIf { it.isNotBlank() },
-                vendorValue = getString("vendor_value")
+                vendorValue = getString("vendor_value"),
+                rawFormatOverride = getString("raw_format")?.let(RawFormat::fromCode)
             )
         }
     }

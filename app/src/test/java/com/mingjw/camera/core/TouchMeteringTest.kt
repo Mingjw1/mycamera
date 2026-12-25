@@ -44,6 +44,10 @@ class TouchMeteringTest {
         // 16:9 buffer (natural 1080x1920) covers a 1080x1440 view: 240 px cut top and bottom.
         val p = TouchMetering.viewToBuffer(540f, 0f, 1080, 1440, 1920, 1080, 0, 0, false)
         assertEquals(240f / 1920f, p.y, eps)
+
+        // Same result when buffer is expressed as 1080x1920 portrait dimensions:
+        val pPortrait = TouchMetering.viewToBuffer(540f, 0f, 1080, 1440, 1080, 1920, 0, 0, false)
+        assertEquals(240f / 1920f, pPortrait.y, eps)
     }
 
     @Test

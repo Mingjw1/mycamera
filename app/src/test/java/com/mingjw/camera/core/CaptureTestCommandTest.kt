@@ -86,6 +86,23 @@ class CaptureTestCommandTest {
     }
 
     @Test
+    fun rawFormatCanBeOverriddenFromAdb() {
+        assertEquals(RawFormat.RAW, parse(mapOf("raw_format" to "raw")).shot.rawFormatOverride)
+        assertEquals(RawFormat.DNG, parse(mapOf("raw_format" to "dng")).shot.rawFormatOverride)
+        assertEquals(RawFormat.DNG, parse(mapOf("raw_format" to "invalid")).shot.rawFormatOverride)
+        assertNull(parse(emptyMap()).shot.rawFormatOverride)
+    }
+
+    @Test
+    fun adbRawFormatOverridesTheSavedPreference() {
+        assertEquals(
+            RawFormat.RAW,
+            parse(mapOf("raw_format" to "raw")).shot.resolveRawFormat(RawFormat.DNG)
+        )
+        assertEquals(RawFormat.RAW, ShotOptions().resolveRawFormat(RawFormat.RAW))
+    }
+
+    @Test
     fun describesOnlyWhatDiffers() {
         assertEquals("plain", ShotOptions().describe())
         assertEquals("flash=auto precapture", ShotOptions(flashMode = ShotOptions.FlashMode.AUTO, precapture = true).describe())

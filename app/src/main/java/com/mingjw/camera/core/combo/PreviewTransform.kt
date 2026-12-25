@@ -25,9 +25,12 @@ object PreviewTransform {
         if (viewWidth <= 0 || viewHeight <= 0 || bufferWidth <= 0 || bufferHeight <= 0) {
             return Transform(1f, 1f, 0f)
         }
-        // Natural-orientation content size.
-        val contentW = bufferHeight.toFloat()
-        val contentH = bufferWidth.toFloat()
+        // Natural-orientation content size:
+        // A camera sensor buffer is displayed upright in natural (portrait) orientation.
+        // For landscape buffers (w >= h), it turns upright with short side wide x long side tall.
+        // For portrait buffers (w < h), the buffer is already upright with width w x height h.
+        val contentW = minOf(bufferWidth, bufferHeight).toFloat()
+        val contentH = maxOf(bufferWidth, bufferHeight).toFloat()
         // No sensor-orientation or front-mirror term: the camera sets them as the SurfaceTexture's
         // buffer transform (TextureView applies it), so the buffer already arrives upright and mirrored.
         val rotation = when (displayRotation) {
@@ -58,10 +61,12 @@ object PreviewTransform {
         if (viewWidth <= 0 || viewHeight <= 0 || bufferWidth <= 0 || bufferHeight <= 0) {
             return Dim(viewWidth, viewHeight)
         }
-        // Upright content size on screen: portrait displays see the landscape buffer turned on its side.
+        // Upright content size on screen: portrait displays see the short side wide x long side tall.
         val landscape = displayRotation == 90 || displayRotation == 270
-        val contentW = if (landscape) bufferWidth.toFloat() else bufferHeight.toFloat()
-        val contentH = if (landscape) bufferHeight.toFloat() else bufferWidth.toFloat()
+        val longSide = maxOf(bufferWidth, bufferHeight).toFloat()
+        val shortSide = minOf(bufferWidth, bufferHeight).toFloat()
+        val contentW = if (landscape) longSide else shortSide
+        val contentH = if (landscape) shortSide else longSide
         val cover = max(viewWidth / contentW, viewHeight / contentH)
         return Dim(
             max(viewWidth, ceil(contentW * cover - 0.001f).toInt()),

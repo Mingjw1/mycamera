@@ -41,6 +41,10 @@ class CameraEngine(private val context: Context, private val backgroundHandler: 
     private var previewRequestBuilder: CaptureRequest.Builder? = null
     /** Targets of [previewRequestBuilder], for still requests that also fill them (CaptureTestCommand.withRepeating). */
     private var repeatingTargets: List<Surface> = emptyList()
+    /** Configured recording stream surfaces for the current session, dynamically added during recording. */
+    private var recordingSurfaces: List<Surface> = emptyList()
+    @Volatile var isRecordingActive = false
+        private set
     private val flushStressLock = Any()
     @Volatile private var flushStressRunner: FlushStressRunner? = null
     
@@ -151,16 +155,18 @@ class CameraEngine(private val context: Context, private val backgroundHandler: 
             val builder = camera.createCaptureRequest(template)
             builder.addTarget(previewSurface)
             
-            // Only recording/preview surfaces belong to the repeating request. A JPEG reader is a
-            // still target: leaving it out avoids back-pressure and keeps the recorder running.
-            val repeatingSurfaces = if (isVideo) otherSurfaces.filterNot { it in stillSurfaces } else emptyList()
-            if (isVideo) {
-                repeatingSurfaces.forEach { builder.addTarget(it) }
-            }
+            // In video mode, recording surfaces are configured into session outputs but are
+            // NOT added to repeating requests during idle preview. They are dynamically added
+            // only when recording starts, and removed when recording stops.
+            isRecordingActive = false
+            recordingSurfaces = RepeatingStreamPolicy.selectLegacyRecordingTargets(otherSurfaces, stillSurfaces, isVideo)
+            val targets = RepeatingStreamPolicy.selectLegacyRepeatingTargets(
+                previewSurface, otherSurfaces, isVideo, stillSurfaces, isRecordingActive = false
+            )
             
             previewRequestBuilder = builder
             manual3A.attach(builder, cameraManager.getCameraCharacteristics(camera.id))
-            repeatingTargets = listOf(previewSurface) + repeatingSurfaces
+            repeatingTargets = targets
 
             // 1. Apply Video/Preview Stabilization (EIS)
             builder.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, selectedEisMode)
@@ -237,8 +243,11 @@ class CameraEngine(private val context: Context, private val backgroundHandler: 
 
             val builder = camera.createCaptureRequest(template)
             OutputConfigFactory.applySessionParams(builder, combo)
-            surfaces.filter { it.first.role != StreamRole.STILL }.forEach { builder.addTarget(it.second) }
-            repeatingTargets = surfaces.filter { it.first.role != StreamRole.STILL }.map { it.second }
+            isRecordingActive = false
+            recordingSurfaces = RepeatingStreamPolicy.selectComboRecordingTargets(surfaces)
+            val targets = RepeatingStreamPolicy.selectComboRepeatingTargets(surfaces, isRecordingActive = false)
+            targets.forEach { builder.addTarget(it) }
+            repeatingTargets = targets
             applyOisCoop(builder, camera.id, combo.stabilizationMode)
             zoomController.applyZoom(zoomController.getGlobalZoom(), builder)
             previewRequestBuilder = builder
@@ -325,6 +334,42 @@ class CameraEngine(private val context: Context, private val backgroundHandler: 
             session.setRepeatingRequest(builder.build(), captureCallback, backgroundHandler)
         } catch (e: Exception) {
             Log.e("CameraEngine", "Failed to update repeating request", e)
+        }
+    }
+
+    /**
+     * Dynamically adds or removes the recording surface(s) from the repeating request.
+     * When starting recording ([active] = true), recording surfaces are added to the repeating request.
+     * When stopping recording ([active] = false), recording surfaces are removed from the repeating request.
+     */
+    fun setRecordingActive(active: Boolean): Boolean {
+        if (isRecordingActive == active) return true
+        val session = captureSession ?: return false
+        val builder = previewRequestBuilder ?: return false
+        if (recordingSurfaces.isEmpty()) {
+            Log.w("CameraEngine", "setRecordingActive($active): no recording surfaces configured in this session")
+            return false
+        }
+
+        try {
+            if (active) {
+                recordingSurfaces.forEach { surface ->
+                    builder.addTarget(surface)
+                }
+                repeatingTargets = (repeatingTargets + recordingSurfaces).distinct()
+            } else {
+                recordingSurfaces.forEach { surface ->
+                    builder.removeTarget(surface)
+                }
+                repeatingTargets = repeatingTargets.filter { it !in recordingSurfaces }
+            }
+            isRecordingActive = active
+            session.setRepeatingRequest(builder.build(), captureCallback, backgroundHandler)
+            Log.i(CaptureTestCommand.LOG_TAG, "recording stream state changed: active=$active repeatingTargets=${repeatingTargets.size}")
+            return true
+        } catch (e: Exception) {
+            Log.e("CameraEngine", "Failed to update repeating request for recording (active=$active)", e)
+            return false
         }
     }
 
@@ -700,6 +745,8 @@ class CameraEngine(private val context: Context, private val backgroundHandler: 
         manual3A.detach()
         lastLegacySession = null
         pendingSessionConfigured = null
+        isRecordingActive = false
+        recordingSurfaces = emptyList()
         captureSession?.close()
         captureSession = null
         cameraDevice?.close()

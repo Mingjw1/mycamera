@@ -13,6 +13,8 @@ import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.Spinner
 import com.google.android.material.bottomsheet.BottomSheetDialogFragment
+import com.mingjw.camera.core.RawFormat
+import com.mingjw.camera.core.SelectionPrefs
 
 class QuickSettingsBottomSheet : BottomSheetDialogFragment() {
     var onApply: ((cameraId: String, hdrProfile: Long, eisMode: Int, mode: CameraMode) -> Unit)? = null
@@ -31,6 +33,15 @@ class QuickSettingsBottomSheet : BottomSheetDialogFragment() {
         val modeSpinner = view.findViewById<Spinner>(R.id.quick_mode_spinner)
         val hdrSpinner = view.findViewById<Spinner>(R.id.quick_hdr_spinner)
         val eisSpinner = view.findViewById<Spinner>(R.id.quick_eis_spinner)
+        val rawFormatSpinner = view.findViewById<Spinner>(R.id.quick_raw_format_spinner)
+        val rawFormats = RawFormat.values().toList()
+        val selectionPrefs = SelectionPrefs(requireContext())
+        rawFormatSpinner.adapter = ArrayAdapter(
+            requireContext(),
+            android.R.layout.simple_spinner_dropdown_item,
+            rawFormats.map { it.displayName }
+        )
+        rawFormatSpinner.setSelection(rawFormats.indexOf(selectionPrefs.rawFormat).coerceAtLeast(0))
 
         val manager = requireContext().getSystemService(Context.CAMERA_SERVICE) as CameraManager
         cameraIds = try {
@@ -85,6 +96,8 @@ class QuickSettingsBottomSheet : BottomSheetDialogFragment() {
                 else -> CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF
             }
             val mode = if (modeSpinner.selectedItemPosition == 1) CameraMode.VIDEO else CameraMode.PHOTO
+            selectionPrefs.rawFormat =
+                rawFormats.getOrNull(rawFormatSpinner.selectedItemPosition) ?: RawFormat.DNG
             onApply?.invoke(cameraId, hdr, eis, mode)
             dismiss()
         }

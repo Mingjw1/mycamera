@@ -40,4 +40,25 @@ class FeatureComboVideoStreamTest {
         val sdr = combo(preview).withVideoStream(Dim(1920, 1080))
         assertEquals(false, sdr.streams[1].hlg10)
     }
+
+    @Test
+    fun snapshotStillStreamIsInsertedBeforeAnalysis() {
+        val analysis = StreamSpec(ImageFormat.YUV_420_888, Dim(640, 480), StreamRole.ANALYSIS, ConsumerType.IMAGE_READER)
+        val c = combo(preview, recorder, analysis).withStillStream(Dim(4032, 3024))
+        assertEquals("priv:1920x1080+priv:1920x1080+jpeg:4032x3024+yuv:640x480", c.toItsString())
+        assertEquals(StreamRole.STILL, c.streams[2].role)
+        assertEquals(ConsumerType.IMAGE_READER, c.streams[2].consumer)
+    }
+
+    @Test
+    fun existingStillStreamIsReusedForSnapshots() {
+        val c = combo(preview, recorder, jpeg)
+        assertSame(c, c.withStillStream(Dim(1280, 720)))
+    }
+
+    @Test
+    fun videoAndSnapshotStreamsCanBeAddedTogether() {
+        val c = combo(preview).withVideoStream(Dim(1920, 1080)).withStillStream(Dim(4032, 3024))
+        assertEquals(listOf(StreamRole.PREVIEW, StreamRole.VIDEO, StreamRole.STILL), c.streams.map { it.role })
+    }
 }
