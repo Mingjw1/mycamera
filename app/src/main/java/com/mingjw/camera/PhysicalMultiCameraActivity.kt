@@ -43,6 +43,7 @@ import com.mingjw.camera.core.physical.*
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 class PhysicalMultiCameraActivity : AppCompatActivity() {
@@ -83,6 +84,15 @@ class PhysicalMultiCameraActivity : AppCompatActivity() {
     private lateinit var containerThumbnails: LinearLayout
     private lateinit var txtLogConsole: TextView
     private lateinit var btnClearLog: Button
+    private lateinit var txtAuxBanner: TextView
+
+    // AUX camera whitelist state
+    private val auxIo = Executors.newSingleThreadExecutor()
+    private var auxGrantInProgress = false
+    private var auxDialogLoading = false
+    private var auxStatusSeq = 0
+    private var lastAuxStatus: AuxCameraManager.AuxCameraStatus? = null
+    private var auxRefreshRunnable: Runnable? = null
 
     // Camera2 State
     private var backgroundThread: HandlerThread? = null
@@ -144,12 +154,20 @@ class PhysicalMultiCameraActivity : AppCompatActivity() {
         } else {
             texturePreview.surfaceTextureListener = surfaceTextureListener
         }
+        refreshAuxStatus()
     }
 
     override fun onPause() {
         closeCamera()
         stopBackgroundThread()
         super.onPause()
+    }
+
+    override fun onDestroy() {
+        auxStatusSeq++
+        auxRefreshRunnable?.let { mainHandler.removeCallbacks(it) }
+        auxIo.shutdownNow()
+        super.onDestroy()
     }
 
     private fun startBackgroundThread() {
@@ -192,9 +210,11 @@ class PhysicalMultiCameraActivity : AppCompatActivity() {
         containerThumbnails = findViewById(R.id.container_thumbnails)
         txtLogConsole = findViewById(R.id.txt_log_console)
         btnClearLog = findViewById(R.id.btn_clear_log)
+        txtAuxBanner = findViewById(R.id.txt_aux_banner)
     }
 
     private fun setupListeners() {
+        txtAuxBanner.setOnClickListener { showAuxUnlockDialog() }
         btnClearLog.setOnClickListener { txtLogConsole.text = "" }
 
         seekZoom.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
@@ -240,6 +260,222 @@ class PhysicalMultiCameraActivity : AppCompatActivity() {
             postRotate(transform.rotation, viewWidth / 2f, viewHeight / 2f)
         }
         texturePreview.setTransform(matrix)
+    }
+
+    // ---------- AUX camera whitelist ----------
+
+    private fun refreshAuxStatus() {
+        if (auxGrantInProgress || !::txtAuxBanner.isInitialized) return
+        val seq = ++auxStatusSeq
+        auxIo.execute {
+            val status = AuxCameraManager.queryAuxStatus(this, cameraManager)
+            mainHandler.post {
+                if (seq != auxStatusSeq || isFinishing || isDestroyed) return@post
+                lastAuxStatus = status
+                applyAuxStatus(status)
+            }
+        }
+    }
+
+    private fun applyAuxStatus(status: AuxCameraManager.AuxCameraStatus) {
+        when {
+            status.inAuxWhitelist -> setAuxBanner(
+                "✅ AUX 辅摄已公开 · 可访问全部物理摄",
+                0xFF00E676.toInt(),
+                R.drawable.bg_aux_banner_ok
+            )
+            !status.cameraListReadable -> setAuxBanner(
+                "⏳ 等待相机权限以检测 AUX 辅摄状态…",
+                0xFF80D8FF.toInt(),
+                R.drawable.bg_aux_banner_busy
+            )
+            status.hiddenPhysicalIds.isNotEmpty() -> setAuxBanner(
+                "⚠️ 辅摄未公开 (点击一键 Root 解锁)",
+                0xFFFFB300.toInt(),
+                R.drawable.bg_aux_banner_warn
+            )
+            else -> setAuxBanner(
+                "✅ AUX 辅摄已公开 · 可访问全部物理摄",
+                0xFF00E676.toInt(),
+                R.drawable.bg_aux_banner_ok
+            )
+        }
+    }
+
+    private fun setAuxBanner(message: String, color: Int, backgroundRes: Int) {
+        txtAuxBanner.text = message
+        txtAuxBanner.setTextColor(color)
+        txtAuxBanner.setBackgroundResource(backgroundRes)
+    }
+
+    private fun showAuxUnlockDialog() {
+        if (auxGrantInProgress || auxDialogLoading || !::txtAuxBanner.isInitialized) return
+        auxDialogLoading = true
+        val appPkg = packageName
+        val statusSnapshot = lastAuxStatus
+        auxIo.execute {
+            val plans = runCatching { AuxCameraManager.getAuxPropPlan(appPkg) }.getOrElse { emptyList() }
+            val backupExists = AuxCameraManager.hasBackup(this)
+            mainHandler.post {
+                auxDialogLoading = false
+                if (isFinishing || isDestroyed) return@post
+                if (plans.isEmpty()) {
+                    Toast.makeText(this, "❌ 无法读取 AUX 属性，请稍后重试", Toast.LENGTH_LONG).show()
+                    return@post
+                }
+                showAuxUnlockDialog(plans, backupExists, statusSnapshot)
+            }
+        }
+    }
+
+    private fun showAuxUnlockDialog(
+        plans: List<AuxCameraManager.AuxPropPlan>,
+        backupExists: Boolean,
+        status: AuxCameraManager.AuxCameraStatus?
+    ) {
+        val hiddenIds = status?.hiddenPhysicalIds.orEmpty()
+        val message = buildString {
+            append("应用包名：").append(packageName).append('\n')
+            if (hiddenIds.isNotEmpty()) {
+                append("检测到隐藏物理摄：").append(hiddenIds.joinToString(", ")).append('\n')
+            }
+            append("将安全写入以下系统属性（每项 ≤ ").append(AuxCameraManager.MAX_PROP_LENGTH).append(" 字符）：\n\n")
+            plans.forEach { plan ->
+                append(plan.key).append('\n')
+                append("→ ").append(plan.safeValue).append(" [").append(plan.safeValue.length).append("/")
+                    .append(AuxCameraManager.MAX_PROP_LENGTH).append("]\n\n")
+            }
+            append("写入前会自动备份原始值，随后执行 ")
+                .append("pkill -f cameraserver || killall cameraserver")
+                .append(" 使白名单立即生效。")
+        }
+
+        val builder = AlertDialog.Builder(this)
+            .setTitle("一键 Root 解锁 AUX 辅摄")
+            .setMessage(message)
+            .setPositiveButton("确认写入 (Root)") { _, _ -> performAuxGrant() }
+            .setNegativeButton("取消", null)
+
+        if (backupExists) {
+            builder.setNeutralButton("恢复原厂值") { _, _ -> performAuxRestore() }
+        }
+        builder.show()
+    }
+
+    private fun performAuxGrant() {
+        if (auxGrantInProgress) return
+        auxGrantInProgress = true
+        auxStatusSeq++
+        setAuxBanner(
+            "⏳ 正在请求 Root 权限并写入 AUX 白名单…",
+            0xFF80D8FF.toInt(),
+            R.drawable.bg_aux_banner_busy
+        )
+        auxIo.execute {
+            val result = AuxCameraManager.grantAuxWithRoot(this)
+            mainHandler.post {
+                auxGrantInProgress = false
+                if (isFinishing || isDestroyed) return@post
+                result.fold(
+                    onSuccess = {
+                        Toast.makeText(
+                            this,
+                            "✅ AUX 白名单写入成功，正在等待 cameraserver 重启并刷新…",
+                            Toast.LENGTH_LONG
+                        ).show()
+                        log("AUX whitelist granted; waiting for cameraserver restart before refreshing camera list.")
+                        setAuxBanner(
+                            "⏳ cameraserver 正在重启，准备刷新相机列表…",
+                            0xFF80D8FF.toInt(),
+                            R.drawable.bg_aux_banner_busy
+                        )
+                        scheduleRefreshAfterAux(attempt = 0, delayMs = 1000L)
+                    },
+                    onFailure = { error ->
+                        Toast.makeText(
+                            this,
+                            "❌ Root 解锁失败: ${error.message ?: error.javaClass.simpleName}",
+                            Toast.LENGTH_LONG
+                        ).show()
+                        log("AUX whitelist grant failed: ${error.message}")
+                        refreshAuxStatus()
+                    }
+                )
+            }
+        }
+    }
+
+    private fun performAuxRestore() {
+        if (auxGrantInProgress) return
+        auxGrantInProgress = true
+        auxStatusSeq++
+        setAuxBanner(
+            "⏳ 正在恢复原始 AUX 属性…",
+            0xFF80D8FF.toInt(),
+            R.drawable.bg_aux_banner_busy
+        )
+        auxIo.execute {
+            val result = AuxCameraManager.restoreOriginalAux(this)
+            mainHandler.post {
+                auxGrantInProgress = false
+                if (isFinishing || isDestroyed) return@post
+                result.fold(
+                    onSuccess = {
+                        Toast.makeText(
+                            this,
+                            "✅ 已恢复原厂 AUX 属性，正在等待 cameraserver 重启并刷新…",
+                            Toast.LENGTH_LONG
+                        ).show()
+                        log("Original AUX whitelist restored; waiting for cameraserver restart.")
+                        setAuxBanner(
+                            "⏳ cameraserver 正在重启，准备刷新相机列表…",
+                            0xFF80D8FF.toInt(),
+                            R.drawable.bg_aux_banner_busy
+                        )
+                        scheduleRefreshAfterAux(attempt = 0, delayMs = 1000L)
+                    },
+                    onFailure = { error ->
+                        Toast.makeText(
+                            this,
+                            "❌ 恢复原厂属性失败: ${error.message ?: error.javaClass.simpleName}",
+                            Toast.LENGTH_LONG
+                        ).show()
+                        log("Restore AUX properties failed: ${error.message}")
+                        refreshAuxStatus()
+                    }
+                )
+            }
+        }
+    }
+
+    private fun scheduleRefreshAfterAux(attempt: Int, delayMs: Long) {
+        auxRefreshRunnable?.let { mainHandler.removeCallbacks(it) }
+        val runnable = Runnable {
+            auxRefreshRunnable = null
+            refreshAfterAuxChange(attempt)
+        }
+        auxRefreshRunnable = runnable
+        mainHandler.postDelayed(runnable, delayMs)
+    }
+
+    private fun refreshAfterAuxChange(attempt: Int) {
+        if (isFinishing || isDestroyed) return
+        try {
+            cameraManager.cameraIdList
+            loadCameraList(currentLogicalId)
+            refreshAuxStatus()
+        } catch (e: Exception) {
+            if (attempt < 5) {
+                scheduleRefreshAfterAux(attempt + 1, 700L)
+            } else {
+                Toast.makeText(
+                    this,
+                    "相机服务仍在重启，请稍后重试: ${e.message ?: e.javaClass.simpleName}",
+                    Toast.LENGTH_LONG
+                ).show()
+                refreshAuxStatus()
+            }
+        }
     }
 
     // ---------- Camera Enumeration & Target Population ----------

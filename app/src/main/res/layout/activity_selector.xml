@@ -51,6 +51,28 @@
             app:tint="#FFFFFF" />
     </LinearLayout>
 
+    <!-- AUX camera whitelist status banner -->
+    <TextView
+        android:id="@+id/txt_aux_banner"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="16dp"
+        android:layout_marginEnd="16dp"
+        android:layout_marginTop="2dp"
+        android:layout_marginBottom="6dp"
+        android:background="@drawable/bg_aux_banner_busy"
+        android:clickable="true"
+        android:focusable="true"
+        android:foreground="?attr/selectableItemBackground"
+        android:gravity="center_vertical"
+        android:minHeight="42dp"
+        android:paddingHorizontal="12dp"
+        android:paddingVertical="8dp"
+        android:text="⏳ 正在检测 AUX 辅摄状态…"
+        android:textColor="#80D8FF"
+        android:textSize="12sp"
+        android:textStyle="bold" />
+
     <ScrollView
         android:id="@+id/scroll"
         android:layout_width="match_parent"
