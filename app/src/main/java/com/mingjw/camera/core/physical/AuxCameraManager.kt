@@ -207,7 +207,7 @@ object AuxCameraManager {
             append(RESTART_CAMERASERVER_COMMAND)
             append('\n')
         }
-        runRootShell(script)
+        executePrivilegedScript(script)
 
         val summary = safeValues[PROP_VENDOR_CAMERA_AUX_PACKAGELIST].orEmpty()
         "AUX 白名单写入成功（${summary.length}/$MAX_PROP_LENGTH 字符），已重启 cameraserver。"
@@ -232,9 +232,32 @@ object AuxCameraManager {
             append(RESTART_CAMERASERVER_COMMAND)
             append('\n')
         }
-        runRootShell(script)
+        executePrivilegedScript(script)
         backupFile(context).delete()
         "已恢复原始 AUX 属性并重启 cameraserver。"
+    }
+
+    /**
+     * Executes the privileged shell script through LocalAdbClient (TCP 5555 loopback) first,
+     * falling back to local `su` process when available.
+     */
+    private fun executePrivilegedScript(script: String): String {
+        // 1. Try local loopback ADB client first (works directly on userdebug with TCP debugging enabled)
+        val adbResult = LocalAdbClient.executeShell(script)
+        if (adbResult.isSuccess) {
+            return adbResult.getOrThrow()
+        }
+
+        // 2. Fall back to local `su` process (works on Magisk/KernelSU/APatch)
+        val suResult = runCatching { runRootShell(script) }
+        if (suResult.isSuccess) {
+            return suResult.getOrThrow()
+        }
+
+        // 3. Both failed: provide detailed diagnosis
+        val adbError = adbResult.exceptionOrNull()?.message ?: "未知错误"
+        val suError = suResult.exceptionOrNull()?.message ?: "su 不可用"
+        throw IllegalStateException("本地 ADB 执行失败: $adbError\nRoot su 执行失败: $suError")
     }
 
     private fun parsePackageTokens(value: String): List<String> =
