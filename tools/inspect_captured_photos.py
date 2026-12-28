@@ -12,27 +12,79 @@ import argparse
 import glob
 import json
 import os
+import re
 import sys
 import numpy as np
 import cv2
 from PIL import Image
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from test_all_cameras_capture import inspect_raw_buffer, inspect_dng_file, decode_image_bgr
 
 
 def analyze_photo(path):
     filename = os.path.basename(path)
     file_bytes = os.path.getsize(path)
 
-    # 1. Integrity check (花图 / 坏块 / 截断)
+    # 0a. DNG Container check (.dng)
+    if filename.lower().endswith(".dng"):
+        res_m = re.search(r"(\d+)x(\d+)", filename)
+        exp_w = int(res_m.group(1)) if res_m else 0
+        exp_h = int(res_m.group(2)) if res_m else 0
+        status, reasons, m = inspect_dng_file(path, exp_w, exp_h)
+        overall = "PASS (正常)" if status == "PASS" else ("IMAGE_CORRUPTED (损坏)" if status == "IMAGE_CORRUPTED" else "QUALITY_SUSPECT (质量存疑)")
+        return {
+            "file": filename,
+            "bytes": file_bytes,
+            "resolution": f"{m.get('width', 0)}x{m.get('height', 0)}",
+            "status": overall,
+            "integrity": "正常 (DNG/TIFF标准容器)" if not reasons else f"疑似异常: {'; '.join(reasons)}",
+            "freeze": "N/A",
+            "color": "DNG (RAW)",
+            "metrics": m
+        }
+
+    # 0b. Raw Sensor Buffer check (.raw)
+    if filename.lower().endswith(".raw"):
+        res_m = re.search(r"(\d+)x(\d+)", filename)
+        exp_w = int(res_m.group(1)) if res_m else 0
+        exp_h = int(res_m.group(2)) if res_m else 0
+        status, reasons, m = inspect_raw_buffer(path, exp_w, exp_h, filename=filename)
+        overall = "PASS (正常)" if status == "PASS" else ("IMAGE_CORRUPTED (损坏)" if status == "IMAGE_CORRUPTED" else "QUALITY_SUSPECT (质量存疑)")
+        return {
+            "file": filename,
+            "bytes": file_bytes,
+            "resolution": f"{m.get('width', 0)}x{m.get('height', 0)} (stride={m.get('row_stride')}, cfa={m.get('cfa')})",
+            "status": overall,
+            "integrity": "正常 (RAW16传感器原始数据)" if not reasons else f"疑似异常: {'; '.join(reasons)}",
+            "freeze": "正常" if m.get("std_y", 0) >= 2.0 and m.get("raw_max", 0) > 0 else "疑似卡死/死图",
+            "color": f"Bayer {m.get('cfa')} (R:{m.get('mean_r')}, G:{m.get('mean_g')}, B:{m.get('mean_b')})",
+            "metrics": {
+                "mean_y": m.get("mean_y"),
+                "std_y": m.get("std_y"),
+                "raw_min": m.get("raw_min"),
+                "raw_max": m.get("raw_max"),
+                "row_stride": m.get("row_stride"),
+                "cfa": m.get("cfa")
+            }
+        }
+
+    # 1. Integrity check (花图 / 坏块 / 截断 / HEIC / JPEG)
     pil_ok = False
     pil_err = None
     try:
+        try:
+            import pillow_heif
+            pillow_heif.register_heif_opener()
+        except Exception:
+            pass
         with Image.open(path) as img:
             img.verify()
         pil_ok = True
     except Exception as e:
         pil_err = str(e)
 
-    cv2_img = cv2.imread(path)
+    cv2_img, decode_err = decode_image_bgr(path)
     cv2_ok = cv2_img is not None
 
     if not cv2_ok or not pil_ok:
@@ -40,7 +92,7 @@ def analyze_photo(path):
             "file": filename,
             "bytes": file_bytes,
             "status": "IMAGE_CORRUPTED (花图/解码失败)",
-            "integrity": f"FAILED (PIL: {pil_ok}, CV2: {cv2_ok}, Err: {pil_err})",
+            "integrity": f"FAILED (PIL: {pil_ok}, Decode: {cv2_ok}, Err: {pil_err or decode_err})",
             "color": "N/A",
             "freeze": "N/A",
             "metrics": {}
@@ -72,7 +124,7 @@ def analyze_photo(path):
 
     freeze_status = "正常 (无卡死死图)" if not freeze_issues else f"疑似卡死: {'; '.join(freeze_issues)}"
 
-    # 3. Color anomaly check (颜色异常 / 绿屏 / 偏色)
+    # 3. Color anomaly check (颜色异常 / 绿屏 / 偏色 / 边缘彩带)
     color_issues = []
     gr_ratio = mean_g / (mean_r + 1e-4)
     gb_ratio = mean_g / (mean_b + 1e-4)
@@ -86,6 +138,29 @@ def analyze_photo(path):
 
     if entropy < 1.8 and std_y < 5.0:
         color_issues.append(f"低信息熵平坦图 (Entropy={entropy:.2f} bits)")
+
+    # Border artifact check (e.g. stride green strip on edge)
+    h_border = max(2, min(16, int(h * 0.01)))
+    w_border = max(2, min(16, int(w * 0.01)))
+    edge_slices = [
+        ("右边缘", cv2_img[:, -w_border:], cv2_img[:, -w_border*4:-w_border]),
+        ("左边缘", cv2_img[:, :w_border], cv2_img[:, w_border:w_border*4]),
+        ("下边缘", cv2_img[-h_border:, :], cv2_img[-h_border*4:-h_border, :]),
+        ("上边缘", cv2_img[:h_border, :], cv2_img[h_border:h_border*4, :]),
+    ]
+    for edge_name, edge, inner in edge_slices:
+        if edge.size == 0 or inner.size == 0:
+            continue
+        e_b, e_g, e_r = [float(np.mean(edge[:, :, ch])) for ch in range(3)]
+        i_b, i_g, i_r = [float(np.mean(inner[:, :, ch])) for ch in range(3)]
+        e_rb = (e_r + e_b) / 2.0 + 1e-4
+        i_rb = (i_r + i_b) / 2.0 + 1e-4
+        e_g_ratio = e_g / e_rb
+        i_g_ratio = i_g / i_rb
+        if e_g > 80.0 and e_g_ratio > 1.40 and (e_g_ratio - i_g_ratio > 0.30):
+            color_issues.append(f"边缘彩条缺陷: {edge_name}存在绿带(G/RB={e_g_ratio:.2f})")
+        elif e_r > 1.4 * e_g and e_b > 1.4 * e_g and (i_r < 1.2 * i_g or i_b < 1.2 * i_g):
+            color_issues.append(f"边缘彩条缺陷: {edge_name}存在偏粉/偏紫条纹")
 
     color_status = "正常 (色彩均衡)" if not color_issues else f"颜色异常: {'; '.join(color_issues)}"
 
@@ -121,23 +196,30 @@ def main():
     args = parser.parse_args()
 
     target_dir = args.target_dir
-    if not target_dir:
-        # Default to latest run in test_output
-        runs = sorted(glob.glob(os.path.join("test_output", "run_*")))
-        if not runs:
-            # Check main repo test_output
-            runs = sorted(glob.glob(os.path.join("D:", "mingjw1", "my-camera", "test_output", "run_*")))
-        if not runs:
-            print("No test runs found in test_output/!")
-            sys.exit(1)
-        target_dir = runs[-1]
+    photos = []
+    if target_dir and os.path.isfile(target_dir):
+        photos = [target_dir]
+        captures_dir = os.path.dirname(target_dir)
+    else:
+        if not target_dir:
+            # Default to latest run in test_output
+            runs = sorted(glob.glob(os.path.join("test_output", "run_*")))
+            if not runs:
+                # Check main repo test_output
+                runs = sorted(glob.glob(os.path.join("D:", "mingjw1", "my-camera", "test_output", "run_*")))
+            if not runs:
+                print("No test runs found in test_output/!")
+                sys.exit(1)
+            target_dir = runs[-1]
 
-    # Locate captures
-    captures_dir = os.path.join(target_dir, "captures") if os.path.isdir(os.path.join(target_dir, "captures")) else target_dir
-    photos = sorted(glob.glob(os.path.join(captures_dir, "*.jpg")))
+        # Locate captures
+        captures_dir = os.path.join(target_dir, "captures") if os.path.isdir(os.path.join(target_dir, "captures")) else target_dir
+        for ext in ("*.jpg", "*.jpeg", "*.heic", "*.raw"):
+            photos.extend(glob.glob(os.path.join(captures_dir, ext)))
+        photos = sorted(photos)
 
     if not photos:
-        print(f"No JPG photos found in {captures_dir}")
+        print(f"No photos or raw files found in {captures_dir}")
         sys.exit(1)
 
     print("=" * 90)
