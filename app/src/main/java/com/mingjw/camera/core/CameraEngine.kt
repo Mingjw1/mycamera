@@ -23,6 +23,7 @@ import com.mingjw.camera.core.combo.JpegOrientation
 import com.mingjw.camera.core.combo.OutputConfigFactory
 import com.mingjw.camera.core.combo.StreamRole
 import com.mingjw.camera.core.combo.StreamSpec
+import com.mingjw.camera.core.combo.VendorFps
 import com.mingjw.camera.core.stress.FlushStressCommand
 import com.mingjw.camera.core.stress.FlushStressRunner
 
@@ -386,9 +387,12 @@ class CameraEngine(private val context: Context, private val backgroundHandler: 
         }
     }
 
-    /** Exact [fps, fps] range when advertised, else the narrowest advertised range reaching [fps]. */
-    private fun resolveTargetFpsRange(characteristics: CameraCharacteristics, fps: Int): Range<Int>? {
-        val ranges = characteristics.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES) ?: return null
+    /** Exact [fps, fps] range when advertised, else the narrowest advertised range reaching [fps]. Checks vendor tags (Moto) too. */
+    internal fun resolveTargetFpsRange(characteristics: CameraCharacteristics, fps: Int): Range<Int>? {
+        val standard = characteristics.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)?.toList().orEmpty()
+        val vendor = VendorFps.vendorRanges(characteristics).map { Range(it.lower, it.upper) }
+        val ranges = (standard + vendor).distinct()
+        if (ranges.isEmpty()) return null
         val exact = Range(fps, fps)
         if (ranges.any { it == exact }) return exact
         return ranges.filter { it.lower <= fps && it.upper >= fps }.minByOrNull { it.upper - it.lower }

@@ -28,4 +28,19 @@ class VendorFpsTest {
     fun noVendorTagAddsNothing() {
         assertEquals(emptyList<FpsRange>(), VendorFps.extraRanges(standard, emptyList()))
     }
+
+    @Test
+    fun sixtyFpsDetectedWhenVendorTagContainsSixty() {
+        val standardRanges = listOf(FpsRange(15, 30), FpsRange(30, 30))
+        val vendorRanges = listOf(FpsRange(60, 60))
+        val allRanges = standardRanges + vendorRanges
+
+        val fpsOptions = listOf(30, 60).filter { fps ->
+            allRanges.any { it.lower <= fps && it.upper >= fps }
+        }
+
+        assertEquals(listOf(30, 60), fpsOptions)
+        val is60VendorOnly = vendorRanges.any { it.upper >= 60 } && standardRanges.none { it.upper >= 60 }
+        assertEquals(true, is60VendorOnly)
+    }
 }

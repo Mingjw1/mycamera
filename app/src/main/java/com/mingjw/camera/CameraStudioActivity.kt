@@ -11,6 +11,7 @@ import android.hardware.camera2.params.DynamicRangeProfiles
 import android.media.MediaRecorder
 import android.os.Build
 import android.os.Bundle
+import android.util.Range
 import android.util.Size
 import android.view.View
 import android.widget.AdapterView
@@ -30,6 +31,7 @@ import androidx.core.view.WindowInsetsCompat
 import com.mingjw.camera.core.SelectionPrefs
 import com.mingjw.camera.core.combo.Dim
 import com.mingjw.camera.core.combo.EncoderSupport
+import com.mingjw.camera.core.combo.VendorFps
 import com.mingjw.camera.core.combo.toDim
 import kotlin.math.abs
 
@@ -384,13 +386,18 @@ class CameraStudioActivity : AppCompatActivity() {
             spinnerVideoSize.setSelection(common.indexOf(default).coerceAtLeast(0))
         }
 
-        // FPS: offer 30/60 only when the camera's available AE target ranges reach that rate.
-        val ranges = chars.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)?.toList().orEmpty()
+        // FPS: offer 30/60 when advertised by standard AE target ranges or Moto/vendor tags (e.g. [60, 60]).
+        val standardRanges = chars.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)?.toList().orEmpty()
+        val vendorRanges = VendorFps.vendorRanges(chars).map { Range(it.lower, it.upper) }
+        val allRanges = standardRanges + vendorRanges
         val fpsOptions = listOf(30, 60)
-            .filter { fps -> ranges.isEmpty() || ranges.any { it.lower <= fps && it.upper >= fps } }
+            .filter { fps -> allRanges.isEmpty() || allRanges.any { it.lower <= fps && it.upper >= fps } }
             .ifEmpty { listOf(30) }
         videoFpsOptions = fpsOptions
-        spinnerVideoFps.adapter = adapterOf(fpsOptions.map { "$it fps" })
+        spinnerVideoFps.adapter = adapterOf(fpsOptions.map { fps ->
+            val fromVendorOnly = vendorRanges.any { it.upper >= fps } && standardRanges.none { it.upper >= fps }
+            if (fromVendorOnly) "$fps fps (Moto)" else "$fps fps"
+        })
         spinnerVideoFps.setSelection(fpsOptions.indexOf(30).coerceAtLeast(0))
 
         // Stabilization: OFF plus the modes the HAL advertises.
