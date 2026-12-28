@@ -132,4 +132,14 @@ class AuxCameraManagerTest {
         assertTrue(AuxCameraManager.FALLBACK_PROP_VALUE.length <= AuxCameraManager.MAX_PROP_LENGTH)
         assertTrue(Regex("^[A-Za-z0-9._,-]+$").matches(AuxCameraManager.FALLBACK_PROP_VALUE))
     }
+
+    @Test
+    fun auxPropPlanProducesSafeValuesForEveryKey() {
+        val plans = AuxCameraManager.getAuxPropPlan(myPkg)
+        assertEquals(3, plans.size)
+        for (plan in plans) {
+            assertTrue(AuxCameraManager.AUX_PROP_KEYS.contains(plan.key))
+            assertTrue(plan.safeValue.length <= AuxCameraManager.MAX_PROP_LENGTH)
+        }
+    }
 }

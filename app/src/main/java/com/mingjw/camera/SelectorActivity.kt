@@ -1,6 +1,8 @@
 package com.mingjw.camera
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -269,8 +271,45 @@ class SelectorActivity : AppCompatActivity() {
 
         if (backupExists) {
             builder.setNeutralButton("恢复原厂值") { _, _ -> performAuxRestore() }
+        } else {
+            builder.setNeutralButton("复制 ADB 命令") { _, _ ->
+                val adbCmd = AuxCameraManager.buildAdbShellCommand(this)
+                val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                clipboard.setPrimaryClip(ClipData.newPlainText("ADB Command", adbCmd))
+                Toast.makeText(this, "✅ 已复制 ADB 命令到剪贴板，可在电脑终端粘贴执行", Toast.LENGTH_LONG).show()
+            }
         }
         builder.show()
+    }
+
+    private fun showAdbRootRequiredDialog(errorMessage: String?) {
+        val adbCmd = AuxCameraManager.buildAdbShellCommand(this)
+        val message = buildString {
+            append("手机内部直接执行提权失败（userdebug 固件限制应用内部运行 su，或未授予 Root 权限）。\n\n")
+            append("💡 解决方案（连着电脑 ADB 直接生效）：\n")
+            append("请将手机连接电脑，并在电脑终端执行以下命令（已自动完成 91 字符安全精简与重启）：\n\n")
+            append(adbCmd)
+            append("\n\n或者在代码库根目录下直接运行脚本：\n")
+            append("• Windows: enable_aux_cameras.bat\n")
+            append("• Mac/Linux: ./enable_aux_cameras.sh\n\n")
+            if (!errorMessage.isNullOrBlank()) {
+                append("（底层报错: ").append(errorMessage.take(120)).append("）")
+            }
+        }
+
+        AlertDialog.Builder(this)
+            .setTitle("🔌 需连接 ADB 并具有 Root 权限")
+            .setMessage(message)
+            .setPositiveButton("📋 复制 ADB 命令") { _, _ ->
+                val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                clipboard.setPrimaryClip(ClipData.newPlainText("ADB Command", adbCmd))
+                Toast.makeText(this, "✅ 已复制 ADB 命令到剪贴板，可在电脑终端粘贴执行", Toast.LENGTH_LONG).show()
+                refreshAuxStatus()
+            }
+            .setNegativeButton("我知道了") { _, _ ->
+                refreshAuxStatus()
+            }
+            .show()
     }
 
     private fun performAuxGrant() {
@@ -302,12 +341,7 @@ class SelectorActivity : AppCompatActivity() {
                         scheduleRefreshAfterAux(attempt = 0, delayMs = 1000L)
                     },
                     onFailure = { error ->
-                        Toast.makeText(
-                            this,
-                            "❌ Root 解锁失败: ${error.message ?: error.javaClass.simpleName}",
-                            Toast.LENGTH_LONG
-                        ).show()
-                        refreshAuxStatus()
+                        showAdbRootRequiredDialog(error.message ?: error.javaClass.simpleName)
                     }
                 )
             }

@@ -163,6 +163,19 @@ object AuxCameraManager {
         AuxPropPlan(key, current, computeSafePropValue(current, myPkg))
     }
 
+    /**
+     * Builds an ADB command line that a developer can paste into a PC terminal (with USB debugging)
+     * to perform the exact same safe AUX whitelist write and cameraserver restart via ADB root.
+     */
+    fun buildAdbShellCommand(context: Context): String {
+        val myPkg = context.packageName?.trim().orEmpty()
+        val plans = getAuxPropPlan(myPkg)
+        val setpropParts = plans.joinToString(" && ") { plan ->
+            "setprop ${plan.key} ${plan.safeValue}"
+        }
+        return "adb root && adb shell \"$setpropParts && (pkill -f cameraserver || killall cameraserver)\""
+    }
+
     /** Returns true when a factory-value backup is present in the app-private directory. */
     fun hasBackup(context: Context): Boolean = backupFile(context).let { it.isFile && it.length() > 0L }
 
