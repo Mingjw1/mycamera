@@ -6,6 +6,7 @@ import android.content.res.ColorStateList
 import android.graphics.Bitmap
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
+import android.hardware.camera2.CameraMetadata
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -30,11 +31,14 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import com.mingjw.camera.core.MediaRepository
+import com.mingjw.camera.core.combo.Dim
 import com.mingjw.camera.core.concurrent.DualCameraController
 import com.mingjw.camera.core.concurrent.DualCameraDiscovery
 import com.mingjw.camera.core.concurrent.DualCameraError
 import com.mingjw.camera.core.concurrent.DualCameraFailureKind
 import com.mingjw.camera.core.concurrent.DualCameraRole
+import com.mingjw.camera.core.concurrent.DualImageStitcher
+import java.util.concurrent.Executors
 
 /**
  * Concurrent front + back camera screen. Two independent Camera2 pipelines render side by side
@@ -56,6 +60,10 @@ class DualCameraActivity : AppCompatActivity(), DualCameraController.Listener {
     private lateinit var pipHint: TextView
     private lateinit var spinnerPrimary: Spinner
     private lateinit var spinnerSecondary: Spinner
+    private lateinit var spinnerResolution: Spinner
+    private lateinit var spinnerEis: Spinner
+    private lateinit var spinnerHdr: Spinner
+    private lateinit var spinnerSaveMode: Spinner
     private lateinit var btnModeSplit: Button
     private lateinit var btnModePip: Button
     private lateinit var btnSwap: Button
@@ -63,6 +71,19 @@ class DualCameraActivity : AppCompatActivity(), DualCameraController.Listener {
     private lateinit var imgThumbPrimary: ImageView
     private lateinit var imgThumbSecondary: ImageView
     private lateinit var txtStatus: TextView
+
+    enum class DualSaveMode(val label: String) {
+        COMPOSITE_ONLY("单图合成 (WhatsApp/IG)"),
+        COMPOSITE_AND_ORIGINALS("合成单图 + 原始两张"),
+        ORIGINALS_ONLY("仅保存原始两张")
+    }
+
+    private var selectedResolutionDim: Dim = Dim(1280, 720)
+    private var selectedEisMode: Int = CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF
+    private var selectedHdrProfile: Long = 1L
+    private var selectedSaveMode: DualSaveMode = DualSaveMode.COMPOSITE_ONLY
+    private val capturedBitmaps = LinkedHashMap<DualCameraRole, Bitmap>()
+    private val backgroundIo = Executors.newSingleThreadExecutor()
 
     private val uiHandler = Handler(Looper.getMainLooper())
     private var controller: DualCameraController? = null
@@ -169,6 +190,10 @@ class DualCameraActivity : AppCompatActivity(), DualCameraController.Listener {
         imgThumbPrimary = findViewById(R.id.img_thumb_primary)
         imgThumbSecondary = findViewById(R.id.img_thumb_secondary)
         txtStatus = findViewById(R.id.txt_dual_status)
+        spinnerResolution = findViewById(R.id.spinner_resolution)
+        spinnerEis = findViewById(R.id.spinner_eis)
+        spinnerHdr = findViewById(R.id.spinner_hdr)
+        spinnerSaveMode = findViewById(R.id.spinner_save_mode)
     }
 
     private fun dp(value: Int): Int =
@@ -274,6 +299,95 @@ class DualCameraActivity : AppCompatActivity(), DualCameraController.Listener {
                 onManualPairChanged()
             }
 
+            override fun onNothingSelected(parent: AdapterView<*>?) {}
+        }
+
+        setupAdvancedSpinners()
+    }
+
+    private fun setupAdvancedSpinners() {
+        val resolutionOptions = listOf(
+            Dim(1280, 720) to "720P (推荐·稳定)",
+            Dim(1920, 1080) to "1080P (全高清)",
+            Dim(640, 480) to "480P (低负载)"
+        )
+        spinnerResolution.adapter = ArrayAdapter(
+            this,
+            android.R.layout.simple_spinner_dropdown_item,
+            resolutionOptions.map { it.second }
+        )
+        spinnerResolution.setSelection(0)
+        spinnerResolution.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                if (suppressSpinnerCallbacks) return
+                val chosen = resolutionOptions[position].first
+                if (chosen != selectedResolutionDim) {
+                    selectedResolutionDim = chosen
+                    updateStatus("📐 切换分辨率: ${chosen.width}x${chosen.height}，正在重开双摄…")
+                    restartController()
+                }
+            }
+            override fun onNothingSelected(parent: AdapterView<*>?) {}
+        }
+
+        val eisOptions = listOf(
+            CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF to "关 (OFF)",
+            CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_ON to "标准 (ON)",
+            2 to "预览防抖 (Preview)"
+        )
+        spinnerEis.adapter = ArrayAdapter(
+            this,
+            android.R.layout.simple_spinner_dropdown_item,
+            eisOptions.map { it.second }
+        )
+        spinnerEis.setSelection(0)
+        spinnerEis.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                if (suppressSpinnerCallbacks) return
+                val chosen = eisOptions[position].first
+                if (chosen != selectedEisMode) {
+                    selectedEisMode = chosen
+                    updateStatus("🛡️ 切换防抖模式: ${eisOptions[position].second}，正在重开双摄…")
+                    restartController()
+                }
+            }
+            override fun onNothingSelected(parent: AdapterView<*>?) {}
+        }
+
+        val hdrOptions = listOf(
+            1L to "SDR (8-bit)",
+            2L to "HLG10 (10-bit)"
+        )
+        spinnerHdr.adapter = ArrayAdapter(
+            this,
+            android.R.layout.simple_spinner_dropdown_item,
+            hdrOptions.map { it.second }
+        )
+        spinnerHdr.setSelection(0)
+        spinnerHdr.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                if (suppressSpinnerCallbacks) return
+                val chosen = hdrOptions[position].first
+                if (chosen != selectedHdrProfile) {
+                    selectedHdrProfile = chosen
+                    updateStatus("🌈 切换 HDR: ${hdrOptions[position].second}，正在重开双摄…")
+                    restartController()
+                }
+            }
+            override fun onNothingSelected(parent: AdapterView<*>?) {}
+        }
+
+        val saveModes = DualSaveMode.values()
+        spinnerSaveMode.adapter = ArrayAdapter(
+            this,
+            android.R.layout.simple_spinner_dropdown_item,
+            saveModes.map { it.label }
+        )
+        spinnerSaveMode.setSelection(0)
+        spinnerSaveMode.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                selectedSaveMode = saveModes[position]
+            }
             override fun onNothingSelected(parent: AdapterView<*>?) {}
         }
     }
@@ -441,6 +555,7 @@ class DualCameraActivity : AppCompatActivity(), DualCameraController.Listener {
         activeSnapshotId = 0L
         snapshotResults.clear()
         snapshotMessages.clear()
+        capturedBitmaps.clear()
         updateStatus("⏳ 正在并发打开双摄 · Primary ID $selectedPrimaryId / Secondary ID $selectedSecondaryId…")
         val newController = DualCameraController(
             cameraManager = cameraManager,
@@ -449,7 +564,10 @@ class DualCameraActivity : AppCompatActivity(), DualCameraController.Listener {
             secondaryTextureView = textureSecondary,
             listener = this,
             primaryId = selectedPrimaryId,
-            secondaryId = selectedSecondaryId
+            secondaryId = selectedSecondaryId,
+            requestedPreviewDim = selectedResolutionDim,
+            requestedStabilizationMode = selectedEisMode,
+            requestedDynamicRangeProfile = selectedHdrProfile
         )
         controller = newController
         updateShutterEnabled()
@@ -465,6 +583,7 @@ class DualCameraActivity : AppCompatActivity(), DualCameraController.Listener {
         activeSnapshotId = 0L
         snapshotResults.clear()
         snapshotMessages.clear()
+        capturedBitmaps.clear()
         if (::btnShutter.isInitialized) updateShutterEnabled()
     }
 
@@ -480,7 +599,13 @@ class DualCameraActivity : AppCompatActivity(), DualCameraController.Listener {
                 val secondary = current.secondaryPipeline.previewSize
                 " · 预览 ${primary.width}x${primary.height} / ${secondary.width}x${secondary.height}"
             } else ""
-            updateStatus("✅ 双摄预览中 · $source$sizes")
+            val eisLabel = when (selectedEisMode) {
+                CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_ON -> " · EIS标准"
+                2 -> " · EIS预览"
+                else -> ""
+            }
+            val hdrLabel = if (selectedHdrProfile == 2L) " · HLG10" else ""
+            updateStatus("✅ 双摄预览中 · $source$sizes$eisLabel$hdrLabel")
         } else {
             updateStatus("⏳ 双摄启动中 (${previewingRoles.size}/2)…")
         }
@@ -513,6 +638,7 @@ class DualCameraActivity : AppCompatActivity(), DualCameraController.Listener {
         captureBusy = true
         snapshotResults.clear()
         snapshotMessages.clear()
+        capturedBitmaps.clear()
         activeSnapshotId = 0L
         updateShutterEnabled()
         val snapshotId = current.takeDualSnapshot()
@@ -549,6 +675,9 @@ class DualCameraActivity : AppCompatActivity(), DualCameraController.Listener {
         if (snapshotId != activeSnapshotId) return
         if (snapshotResults.containsKey(role)) return
         snapshotResults[role] = saved
+        if (saved && bitmap != null) {
+            capturedBitmaps[role] = bitmap
+        }
         if (!saved) {
             snapshotMessages[role] = failureMessage ?: "抓拍失败"
         } else if (role == DualCameraRole.PRIMARY) {
@@ -570,6 +699,33 @@ class DualCameraActivity : AppCompatActivity(), DualCameraController.Listener {
         updateShutterEnabled()
         when (savedCount) {
             2 -> {
+                if (selectedSaveMode != DualSaveMode.ORIGINALS_ONLY) {
+                    val pBmp = capturedBitmaps[DualCameraRole.PRIMARY]
+                    val sBmp = capturedBitmaps[DualCameraRole.SECONDARY]
+                    if (pBmp != null && sBmp != null) {
+                        val mode = layoutMode
+                        val modeText = if (mode == LayoutMode.PIP) "画中画" else "上下分屏"
+                        updateStatus("🎨 正在生成单张合成图 ($modeText 风格)…")
+                        backgroundIo.execute {
+                            val stitched = if (mode == LayoutMode.PIP) {
+                                DualImageStitcher.stitchPip(pBmp, sBmp)
+                            } else {
+                                DualImageStitcher.stitchSplit(pBmp, sBmp)
+                            }
+                            val jpegBytes = DualImageStitcher.bitmapToJpeg(stitched, quality = 95)
+                            val tag = if (mode == LayoutMode.PIP) "IMG_DUAL_PIP" else "IMG_DUAL_SPLIT"
+                            mediaRepo.saveImage(jpegBytes, tag) { compositeBmp ->
+                                uiHandler.post {
+                                    if (isFinishing || isDestroyed) return@post
+                                    renderThumbnail(imgThumbPrimary, compositeBmp)
+                                    updateStatus("✅ 双摄拍照完成 · 已合成为单张 ($modeText 风格) 并存入相册")
+                                    Toast.makeText(this@DualCameraActivity, "✅ 已生成 WhatsApp/IG 风格单张合成图！", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        }
+                        return
+                    }
+                }
                 updateStatus("✅ 双摄同步拍照成功 · IMG_DUAL_PRIMARY / IMG_DUAL_SECONDARY")
                 Toast.makeText(this, "✅ 双摄同步拍照成功：已保存 Primary 与 Secondary 两张照片", Toast.LENGTH_LONG).show()
             }
@@ -616,6 +772,10 @@ class DualCameraActivity : AppCompatActivity(), DualCameraController.Listener {
         val canEdit = cameraSourceReady && !captureBusy
         spinnerPrimary.isEnabled = canEdit
         spinnerSecondary.isEnabled = canEdit
+        if (::spinnerResolution.isInitialized) spinnerResolution.isEnabled = canEdit
+        if (::spinnerEis.isInitialized) spinnerEis.isEnabled = canEdit
+        if (::spinnerHdr.isInitialized) spinnerHdr.isEnabled = canEdit
+        if (::spinnerSaveMode.isInitialized) spinnerSaveMode.isEnabled = !captureBusy
         btnSwap.isEnabled = canEdit && cameraIds.size >= 2 && selectedPrimaryId != selectedSecondaryId
         btnSwap.alpha = if (btnSwap.isEnabled) 1f else 0.45f
         btnModeSplit.isEnabled = !captureBusy

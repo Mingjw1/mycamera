@@ -13,7 +13,11 @@ import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CameraMetadata
 import android.hardware.camera2.CaptureFailure
 import android.hardware.camera2.CaptureRequest
+import android.hardware.camera2.params.DynamicRangeProfiles
+import android.hardware.camera2.params.OutputConfiguration
+import android.hardware.camera2.params.SessionConfiguration
 import android.media.ImageReader
+import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
@@ -203,7 +207,10 @@ abstract class CameraStreamPipeline(
     val surfaceTextureListener: TextureView.SurfaceTextureListener,
     protected val handler: Handler,
     private val cameraManager: CameraManager,
-    private val callbacks: Callbacks
+    private val callbacks: Callbacks,
+    val requestedPreviewDim: Dim? = null,
+    val requestedStabilizationMode: Int = CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF,
+    val requestedDynamicRangeProfile: Long = 1L
 ) {
     interface Callbacks {
         fun onDeviceOpened(pipeline: CameraStreamPipeline)
@@ -347,7 +354,11 @@ abstract class CameraStreamPipeline(
         characteristics = chars
         isFrontFacing = chars.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_FRONT
         sensorOrientation = chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 0
-        previewSize = PreviewSizePolicy.choosePreviewSize(previewSizes)
+        previewSize = if (requestedPreviewDim != null && previewSizes.any { it.width == requestedPreviewDim.width && it.height == requestedPreviewDim.height }) {
+            requestedPreviewDim.toSize()
+        } else {
+            PreviewSizePolicy.choosePreviewSize(previewSizes)
+        }
         stillSize = PreviewSizePolicy.chooseStillSize(
             jpegSizes,
             previewSize,
@@ -402,6 +413,52 @@ abstract class CameraStreamPipeline(
         val preview = previewSurface ?: return
         val reader = stillReader ?: return
         val generation = ++sessionGeneration
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && requestedDynamicRangeProfile != 1L) {
+            val supportedProfiles = characteristics?.get(CameraCharacteristics.REQUEST_AVAILABLE_DYNAMIC_RANGE_PROFILES)?.supportedProfiles.orEmpty()
+            if (supportedProfiles.contains(requestedDynamicRangeProfile)) {
+                val previewConfig = OutputConfiguration(preview).apply {
+                    setDynamicRangeProfile(requestedDynamicRangeProfile)
+                }
+                val stillConfig = OutputConfiguration(reader.surface).apply {
+                    setDynamicRangeProfile(requestedDynamicRangeProfile)
+                }
+                val sessionConfig = SessionConfiguration(
+                    SessionConfiguration.SESSION_REGULAR,
+                    listOf(previewConfig, stillConfig),
+                    { r -> handler.post(r) },
+                    object : CameraCaptureSession.StateCallback() {
+                        override fun onConfigured(session: CameraCaptureSession) {
+                            if (closed || generation != sessionGeneration) {
+                                runCatching { session.close() }
+                                return
+                            }
+                            captureSession = session
+                            startPreviewInternal(session)
+                        }
+
+                        override fun onConfigureFailed(session: CameraCaptureSession) {
+                            runCatching { session.close() }
+                            if (closed || generation != sessionGeneration) return
+                            fail(
+                                DualCameraError(
+                                    role,
+                                    DualCameraFailureKind.SESSION_CONFIGURE_FAILED,
+                                    "SessionConfiguration onConfigureFailed"
+                                )
+                            )
+                        }
+                    }
+                )
+                try {
+                    device.createCaptureSession(sessionConfig)
+                    return
+                } catch (t: Throwable) {
+                    Log.w(TAG, "$role: SessionConfiguration with HDR profile failed, fallback to createCaptureSession", t)
+                }
+            }
+        }
+
         try {
             device.createCaptureSession(
                 listOf(preview, reader.surface),
@@ -446,6 +503,7 @@ abstract class CameraStreamPipeline(
             builder.addTarget(surface)
             builder.set(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_AUTO)
             applyContinuousAf(builder)
+            applyStabilization(builder)
             session.setRepeatingRequest(builder.build(), null, handler)
             previewing = true
             callbacks.onPreviewStarted(this)
@@ -455,6 +513,14 @@ abstract class CameraStreamPipeline(
             fail(DualCameraError(role, DualCameraFailureKind.SESSION_CONFIGURE_FAILED, e.message.orEmpty()))
         } catch (e: IllegalArgumentException) {
             fail(DualCameraError(role, DualCameraFailureKind.UNSUPPORTED, e.message.orEmpty()))
+        }
+    }
+
+    private fun applyStabilization(builder: CaptureRequest.Builder) {
+        if (requestedStabilizationMode == CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF) return
+        val available = characteristics?.get(CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES)?.toList().orEmpty()
+        if (available.contains(requestedStabilizationMode)) {
+            builder.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, requestedStabilizationMode)
         }
     }
 
@@ -641,7 +707,10 @@ class PrimaryPipeline(
     surfaceTextureListener: TextureView.SurfaceTextureListener,
     handler: Handler,
     cameraManager: CameraManager,
-    callbacks: Callbacks
+    callbacks: Callbacks,
+    requestedPreviewDim: Dim? = null,
+    requestedStabilizationMode: Int = CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF,
+    requestedDynamicRangeProfile: Long = 1L
 ) : CameraStreamPipeline(
     DualCameraRole.PRIMARY,
     cameraId,
@@ -649,7 +718,10 @@ class PrimaryPipeline(
     surfaceTextureListener,
     handler,
     cameraManager,
-    callbacks
+    callbacks,
+    requestedPreviewDim,
+    requestedStabilizationMode,
+    requestedDynamicRangeProfile
 )
 
 class SecondaryPipeline(
@@ -658,7 +730,10 @@ class SecondaryPipeline(
     surfaceTextureListener: TextureView.SurfaceTextureListener,
     handler: Handler,
     cameraManager: CameraManager,
-    callbacks: Callbacks
+    callbacks: Callbacks,
+    requestedPreviewDim: Dim? = null,
+    requestedStabilizationMode: Int = CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF,
+    requestedDynamicRangeProfile: Long = 1L
 ) : CameraStreamPipeline(
     DualCameraRole.SECONDARY,
     cameraId,
@@ -666,7 +741,10 @@ class SecondaryPipeline(
     surfaceTextureListener,
     handler,
     cameraManager,
-    callbacks
+    callbacks,
+    requestedPreviewDim,
+    requestedStabilizationMode,
+    requestedDynamicRangeProfile
 )
 
 /**
@@ -681,7 +759,10 @@ class DualCameraController(
     secondaryTextureView: TextureView,
     private val listener: Listener,
     val primaryId: String,
-    val secondaryId: String
+    val secondaryId: String,
+    val requestedPreviewDim: Dim? = null,
+    val requestedStabilizationMode: Int = CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF,
+    val requestedDynamicRangeProfile: Long = 1L
 ) : CameraStreamPipeline.Callbacks {
 
     interface Listener {
@@ -746,7 +827,10 @@ class DualCameraController(
         surfaceTextureListener = primaryListener,
         handler = primaryHandler,
         cameraManager = cameraManager,
-        callbacks = this
+        callbacks = this,
+        requestedPreviewDim = requestedPreviewDim,
+        requestedStabilizationMode = requestedStabilizationMode,
+        requestedDynamicRangeProfile = requestedDynamicRangeProfile
     )
 
     val secondaryPipeline: SecondaryPipeline = SecondaryPipeline(
@@ -755,7 +839,10 @@ class DualCameraController(
         surfaceTextureListener = secondaryListener,
         handler = secondaryHandler,
         cameraManager = cameraManager,
-        callbacks = this
+        callbacks = this,
+        requestedPreviewDim = requestedPreviewDim,
+        requestedStabilizationMode = requestedStabilizationMode,
+        requestedDynamicRangeProfile = requestedDynamicRangeProfile
     )
 
     private val snapshotTimeoutRunnable = Runnable { onSnapshotTimeout() }
