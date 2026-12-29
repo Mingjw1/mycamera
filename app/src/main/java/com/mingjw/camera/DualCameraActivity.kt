@@ -259,6 +259,9 @@ class DualCameraActivity : AppCompatActivity(), DualCameraController.Listener {
             }
         }
         previewContainer.requestLayout()
+        previewContainer.post {
+            controller?.applyPreviewTransform()
+        }
     }
 
     private fun setupListeners() {

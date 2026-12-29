@@ -25,6 +25,7 @@ import android.util.Log
 import android.util.Size
 import android.view.Surface
 import android.view.TextureView
+import android.view.View
 import com.mingjw.camera.core.ImageUtils
 import com.mingjw.camera.core.MediaRepository
 import com.mingjw.camera.core.combo.Dim
@@ -294,9 +295,16 @@ abstract class CameraStreamPipeline(
         }
     }
 
+    private val layoutListener = View.OnLayoutChangeListener { _, l, t, r, b, ol, ot, or, ob ->
+        if (r - l != or - ol || b - t != ob - ot) {
+            applyPreviewTransform()
+        }
+    }
+
     /** Attaches this pipeline's listener to its TextureView and opens immediately if already ready. */
     fun attach() {
         if (closed) return
+        textureView.addOnLayoutChangeListener(layoutListener)
         textureView.surfaceTextureListener = surfaceTextureListener
         if (textureView.isAvailable) {
             val surfaceTexture = textureView.surfaceTexture
@@ -321,7 +329,7 @@ abstract class CameraStreamPipeline(
     /** Called from the TextureView listener on the main thread. */
     fun onSurfaceSizeChanged(width: Int, height: Int) {
         if (closed) return
-        applyPreviewTransform(width, height)
+        applyPreviewTransform()
     }
 
     /** Called from the TextureView listener; returning true lets TextureView release the texture. */
@@ -382,7 +390,7 @@ abstract class CameraStreamPipeline(
             return
         }
 
-        applyPreviewTransform(width, height)
+        applyPreviewTransform()
         openCameraInternal()
     }
 
@@ -529,14 +537,15 @@ abstract class CameraStreamPipeline(
         }
     }
 
-    private fun applyPreviewTransform(viewWidth: Int, viewHeight: Int) {
+    fun applyPreviewTransform() {
         val size = previewSize
-        textureView.post {
+        val view = textureView
+        view.post {
             if (closed) return@post
-            val vw = if (viewWidth > 0) viewWidth else textureView.width
-            val vh = if (viewHeight > 0) viewHeight else textureView.height
+            val vw = view.width
+            val vh = view.height
             if (vw <= 0 || vh <= 0) return@post
-            val rotation = when (textureView.display?.rotation ?: Surface.ROTATION_0) {
+            val rotation = when (view.display?.rotation ?: Surface.ROTATION_0) {
                 Surface.ROTATION_90 -> 90
                 Surface.ROTATION_180 -> 180
                 Surface.ROTATION_270 -> 270
@@ -547,7 +556,7 @@ abstract class CameraStreamPipeline(
                 setScale(transform.scaleX, transform.scaleY, vw / 2f, vh / 2f)
                 postRotate(transform.rotation, vw / 2f, vh / 2f)
             }
-            textureView.setTransform(matrix)
+            view.setTransform(matrix)
         }
     }
 
@@ -682,6 +691,7 @@ abstract class CameraStreamPipeline(
         stillReader = null
         runCatching { previewSurface?.release() }
         previewSurface = null
+        runCatching { textureView.removeOnLayoutChangeListener(layoutListener) }
     }
 
     fun markClosed() {
@@ -845,6 +855,12 @@ class DualCameraController(
     )
 
     private val snapshotTimeoutRunnable = Runnable { onSnapshotTimeout() }
+
+    /** Re-computes and applies non-stretching centerCrop transforms on both TextureViews. */
+    fun applyPreviewTransform() {
+        primaryPipeline.applyPreviewTransform()
+        secondaryPipeline.applyPreviewTransform()
+    }
 
     /** Starts both pipelines. Must be called on the main thread. */
     fun start() {
