@@ -420,9 +420,7 @@ abstract class CameraStreamPipeline(
                 val previewConfig = OutputConfiguration(preview).apply {
                     setDynamicRangeProfile(requestedDynamicRangeProfile)
                 }
-                val stillConfig = OutputConfiguration(reader.surface).apply {
-                    setDynamicRangeProfile(requestedDynamicRangeProfile)
-                }
+                val stillConfig = OutputConfiguration(reader.surface)
                 val sessionConfig = SessionConfiguration(
                     SessionConfiguration.SESSION_REGULAR,
                     listOf(previewConfig, stillConfig),
@@ -674,6 +672,7 @@ abstract class CameraStreamPipeline(
         opening = false
         pendingSnapshotId = 0L
 
+        runCatching { captureSession?.stopRepeating() }
         runCatching { captureSession?.close() }
         captureSession = null
         runCatching { cameraDevice?.close() }
@@ -1017,12 +1016,14 @@ class DualCameraController(
         detachListener(primaryPipeline.textureView, primaryListener)
         detachListener(secondaryPipeline.textureView, secondaryListener)
 
-        primaryHandler.post { primaryPipeline.shutdown() }
-        secondaryHandler.post { secondaryPipeline.shutdown() }
-        primaryThread.quitSafely()
-        secondaryThread.quitSafely()
-        joinThread(primaryThread)
-        joinThread(secondaryThread)
+        primaryHandler.post {
+            primaryPipeline.shutdown()
+            primaryThread.quitSafely()
+        }
+        secondaryHandler.post {
+            secondaryPipeline.shutdown()
+            secondaryThread.quitSafely()
+        }
     }
 
     private fun detachListener(view: TextureView, listener: TextureView.SurfaceTextureListener) {
@@ -1038,20 +1039,9 @@ class DualCameraController(
         }
     }
 
-    private fun joinThread(thread: HandlerThread) {
-        if (Looper.myLooper() == thread.looper) return
-        try {
-            thread.join(THREAD_JOIN_TIMEOUT_MS)
-        } catch (e: InterruptedException) {
-            Thread.currentThread().interrupt()
-            Log.w(TAG, "Interrupted while joining ${thread.name}", e)
-        }
-    }
-
     private companion object {
         const val TAG = "DualCameraController"
         const val SNAPSHOT_TIMEOUT_MS = 7000L
-        const val THREAD_JOIN_TIMEOUT_MS = 1500L
         const val PRIMARY_TAG = "IMG_DUAL_PRIMARY"
         const val SECONDARY_TAG = "IMG_DUAL_SECONDARY"
     }
