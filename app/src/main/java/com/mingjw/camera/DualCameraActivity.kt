@@ -33,6 +33,7 @@ import com.mingjw.camera.core.MediaRepository
 import com.mingjw.camera.core.concurrent.DualCameraController
 import com.mingjw.camera.core.concurrent.DualCameraDiscovery
 import com.mingjw.camera.core.concurrent.DualCameraError
+import com.mingjw.camera.core.concurrent.DualCameraFailureKind
 import com.mingjw.camera.core.concurrent.DualCameraRole
 
 /**
@@ -85,6 +86,7 @@ class DualCameraActivity : AppCompatActivity(), DualCameraController.Listener {
     private var activeSnapshotId = 0L
     private val snapshotResults = mutableMapOf<DualCameraRole, Boolean>()
     private val snapshotMessages = mutableMapOf<DualCameraRole, String>()
+    private var maxCameraRetryCount = 0
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -467,6 +469,7 @@ class DualCameraActivity : AppCompatActivity(), DualCameraController.Listener {
     }
 
     override fun onPreviewStarted(role: DualCameraRole) {
+        maxCameraRetryCount = 0
         if (controller == null) return
         previewingRoles.add(role)
         if (previewingRoles.size >= 2) {
@@ -486,6 +489,13 @@ class DualCameraActivity : AppCompatActivity(), DualCameraController.Listener {
 
     override fun onPipelineError(error: DualCameraError) {
         Log.e(TAG, "Pipeline error: role=${error.role} kind=${error.kind} detail=${error.detail}")
+        if (error.kind == DualCameraFailureKind.MAX_CAMERAS_IN_USE && maxCameraRetryCount < 1) {
+            maxCameraRetryCount++
+            updateStatus("⏳ 底层硬件正在释放上一路相机通道，等待重试 (${maxCameraRetryCount}/1)…")
+            restartController(delayMs = 600L)
+            return
+        }
+        maxCameraRetryCount = 0
         val message = error.friendlyMessage()
         cancelPendingRestart()
         releaseController()
@@ -615,7 +625,7 @@ class DualCameraActivity : AppCompatActivity(), DualCameraController.Listener {
     private companion object {
         const val TAG = "DualCameraActivity"
         const val PERMISSIONS_REQUEST_CODE = 2201
-        const val SWITCH_RESTART_DELAY_MS = 300L
+        const val SWITCH_RESTART_DELAY_MS = 500L
         val COLOR_ACTIVE_MODE = 0xFF00897B.toInt()
         val COLOR_INACTIVE_MODE = 0xFF37474F.toInt()
         val COLOR_STATUS_OK = 0xFF00E676.toInt()

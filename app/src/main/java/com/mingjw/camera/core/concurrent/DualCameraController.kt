@@ -128,15 +128,20 @@ data class DualCameraError(
 object PreviewSizePolicy {
 
     internal val DEFAULT_PREVIEW = Dim(1920, 1080)
-    private const val SEPARATE_STREAM_MAX_WIDTH = 4096
+    internal const val SEPARATE_STREAM_MAX_WIDTH = 4096
+    internal const val CONCURRENT_STILL_MAX_WIDTH = 1920
     private const val PREFERRED_RATIO = 16.0 / 9.0
     private const val RATIO_TOLERANCE = 0.05
 
     fun choosePreviewSize(sizes: Array<Size>?): Size =
         choosePreviewDim(sizes?.map { it.toDim() }.orEmpty()).toSize()
 
-    fun chooseStillSize(sizes: Array<Size>?, previewSize: Size): Size =
-        chooseStillDim(sizes?.map { it.toDim() }.orEmpty(), previewSize.toDim()).toSize()
+    fun chooseStillSize(
+        sizes: Array<Size>?,
+        previewSize: Size,
+        maxWidth: Int = CONCURRENT_STILL_MAX_WIDTH
+    ): Size =
+        chooseStillDim(sizes?.map { it.toDim() }.orEmpty(), previewSize.toDim(), maxWidth).toSize()
 
     /** Prefers 1920x1080, then 1280x720, then the largest 16:9 size up to 1080p. */
     internal fun choosePreviewDim(sizes: List<Dim>): Dim {
@@ -157,9 +162,13 @@ object PreviewSizePolicy {
 
     /**
      * Picks a high-quality JPEG size matching the preview aspect ratio when possible, capped at
-     * roughly 4K width to keep two concurrent still buffers within memory and ISP budgets.
+     * [maxWidth] to keep two concurrent still buffers within memory and ISP budgets.
      */
-    internal fun chooseStillDim(sizes: List<Dim>, preview: Dim): Dim {
+    internal fun chooseStillDim(
+        sizes: List<Dim>,
+        preview: Dim,
+        maxWidth: Int = SEPARATE_STREAM_MAX_WIDTH
+    ): Dim {
         val normalPreview = normalize(preview).takeIf(::isValid) ?: DEFAULT_PREVIEW
         val usable = sizes.map { normalize(it) }.filter { isValid(it) }.distinct()
         if (usable.isEmpty()) return normalPreview
@@ -167,7 +176,7 @@ object PreviewSizePolicy {
         val previewRatio = normalPreview.width.toDouble() / normalPreview.height.toDouble()
         val sameAspect = usable.filter { isRatioClose(it, previewRatio) }
         val pool = sameAspect.ifEmpty { usable }
-        pool.filter { it.width <= SEPARATE_STREAM_MAX_WIDTH }.maxByOrNull { it.area }?.let { return it }
+        pool.filter { it.width <= maxWidth }.maxByOrNull { it.area }?.let { return it }
         return pool.minByOrNull { it.area }!!
     }
 
@@ -197,6 +206,7 @@ abstract class CameraStreamPipeline(
     private val callbacks: Callbacks
 ) {
     interface Callbacks {
+        fun onDeviceOpened(pipeline: CameraStreamPipeline)
         fun onPreviewStarted(pipeline: CameraStreamPipeline)
         fun onPipelineError(pipeline: CameraStreamPipeline, error: DualCameraError)
         fun onStillBytesReady(pipeline: CameraStreamPipeline, snapshotId: Long, bytes: ByteArray)
@@ -246,7 +256,7 @@ abstract class CameraStreamPipeline(
                 return
             }
             cameraDevice = camera
-            createCaptureSessionInternal()
+            callbacks.onDeviceOpened(this@CameraStreamPipeline)
         }
 
         override fun onDisconnected(camera: CameraDevice) {
@@ -265,6 +275,15 @@ abstract class CameraStreamPipeline(
 
         override fun onClosed(camera: CameraDevice) {
             if (cameraDevice === camera) cameraDevice = null
+        }
+    }
+
+    /** Called once both devices have completed [onOpened], ensuring HAL allocates concurrent ISP resources. */
+    fun startCaptureSession() {
+        handler.post {
+            if (!closed && cameraDevice != null && captureSession == null) {
+                createCaptureSessionInternal()
+            }
         }
     }
 
@@ -329,7 +348,11 @@ abstract class CameraStreamPipeline(
         isFrontFacing = chars.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_FRONT
         sensorOrientation = chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 0
         previewSize = PreviewSizePolicy.choosePreviewSize(previewSizes)
-        stillSize = PreviewSizePolicy.chooseStillSize(jpegSizes, previewSize)
+        stillSize = PreviewSizePolicy.chooseStillSize(
+            jpegSizes,
+            previewSize,
+            PreviewSizePolicy.CONCURRENT_STILL_MAX_WIDTH
+        )
 
         val reader = try {
             ImageReader.newInstance(stillSize.width, stillSize.height, ImageFormat.JPEG, 2)
@@ -676,6 +699,7 @@ class DualCameraController(
     private val snapshotLock = Any()
     private var activeSnapshotId = 0L
     private val pendingSnapshotRoles = mutableSetOf<DualCameraRole>()
+    private val openedRoles = mutableSetOf<DualCameraRole>()
 
     private val primaryThread = HandlerThread("DualCam-Primary").apply { start() }
     private val secondaryThread = HandlerThread("DualCam-Secondary").apply { start() }
@@ -739,6 +763,9 @@ class DualCameraController(
     /** Starts both pipelines. Must be called on the main thread. */
     fun start() {
         if (released.get() || !started.compareAndSet(false, true)) return
+        synchronized(this) {
+            openedRoles.clear()
+        }
         primaryPipeline.attach()
         secondaryPipeline.attach()
     }
@@ -830,6 +857,18 @@ class DualCameraController(
         }
     }
 
+    override fun onDeviceOpened(pipeline: CameraStreamPipeline) {
+        synchronized(this) {
+            if (released.get()) return
+            openedRoles.add(pipeline.role)
+            Log.d(TAG, "onDeviceOpened: role=${pipeline.role}, total=${openedRoles.size}/2")
+            if (openedRoles.size >= 2) {
+                primaryPipeline.startCaptureSession()
+                secondaryPipeline.startCaptureSession()
+            }
+        }
+    }
+
     override fun onPreviewStarted(pipeline: CameraStreamPipeline) {
         val role = pipeline.role
         mainHandler.post {
@@ -839,9 +878,11 @@ class DualCameraController(
     }
 
     override fun onPipelineError(pipeline: CameraStreamPipeline, error: DualCameraError) {
+        synchronized(this) {
+            openedRoles.remove(pipeline.role)
+        }
         mainHandler.post {
-            if (released.get()) return@post
-            listener.onPipelineError(error)
+            if (!released.get()) listener.onPipelineError(error)
         }
     }
 
@@ -878,6 +919,9 @@ class DualCameraController(
         synchronized(snapshotLock) {
             activeSnapshotId = 0L
             pendingSnapshotRoles.clear()
+        }
+        synchronized(this) {
+            openedRoles.clear()
         }
         capturing.set(false)
 
