@@ -127,6 +127,103 @@ data class DualCameraError(
 }
 
 /**
+ * Lifecycle of the strict two-phase Open-Open -> Config-Config concurrent pipeline.
+ */
+enum class ConcurrentState {
+    IDLE,
+    OPENING_BOTH,
+    BOTH_DEVICES_OPENED,
+    CONFIGURING_SESSIONS,
+    PREVIEWING,
+    CLOSED
+}
+
+/**
+ * Pure two-phase concurrency gate. Sessions may only be dispatched once BOTH camera devices
+ * reported onOpened AND BOTH preview surfaces are ready. Keeping this state machine free of
+ * Android types makes the barrier directly unit-testable.
+ */
+internal class ConcurrentBarrier {
+    private val openedRoles = mutableSetOf<DualCameraRole>()
+    private val readySurfaces = mutableSetOf<DualCameraRole>()
+    private var sessionsDispatched = false
+    private var failed = false
+
+    var state: ConcurrentState = ConcurrentState.IDLE
+        private set
+
+    val openedCount: Int
+        get() = openedRoles.size
+    val isFailed: Boolean
+        get() = failed
+    val isSessionsDispatched: Boolean
+        get() = sessionsDispatched
+
+    fun reset() {
+        openedRoles.clear()
+        readySurfaces.clear()
+        sessionsDispatched = false
+        failed = false
+        state = ConcurrentState.IDLE
+    }
+
+    fun onOpenRequested() {
+        if (state == ConcurrentState.IDLE) state = ConcurrentState.OPENING_BOTH
+    }
+
+    /** Records one onOpened callback and returns the total number of opened roles. */
+    fun onDeviceOpened(role: DualCameraRole): Int {
+        if (state == ConcurrentState.CLOSED || failed) return openedRoles.size
+        openedRoles.add(role)
+        if (state == ConcurrentState.OPENING_BOTH && openedRoles.size >= REQUIRED_ROLES.size) {
+            state = ConcurrentState.BOTH_DEVICES_OPENED
+        }
+        return openedRoles.size
+    }
+
+    fun updateSurfaceReady(role: DualCameraRole, ready: Boolean) {
+        if (state == ConcurrentState.CLOSED) return
+        if (ready) readySurfaces.add(role) else readySurfaces.remove(role)
+    }
+
+    /**
+     * Returns true exactly once, and only when both devices are open and both surfaces are ready.
+     * Any single-side open or single-side surface readiness must keep returning false.
+     */
+    fun tryEnterConfigPhase(): Boolean {
+        if (failed || sessionsDispatched || state == ConcurrentState.CLOSED) return false
+        if (openedRoles.size < REQUIRED_ROLES.size) return false
+        if (!readySurfaces.containsAll(REQUIRED_ROLES)) return false
+        sessionsDispatched = true
+        state = ConcurrentState.CONFIGURING_SESSIONS
+        return true
+    }
+
+    fun onFailure(role: DualCameraRole) {
+        if (state == ConcurrentState.CLOSED) return
+        failed = true
+        openedRoles.remove(role)
+    }
+
+    fun onPreviewStarted() {
+        if (state == ConcurrentState.CONFIGURING_SESSIONS) {
+            state = ConcurrentState.PREVIEWING
+        }
+    }
+
+    fun markClosed() {
+        state = ConcurrentState.CLOSED
+        failed = true
+        openedRoles.clear()
+        readySurfaces.clear()
+    }
+
+    private companion object {
+        val REQUIRED_ROLES = setOf(DualCameraRole.PRIMARY, DualCameraRole.SECONDARY)
+    }
+}
+
+/**
  * Balanced preview/JPEG size policy for two simultaneous pipelines. Pure [Dim]-based helpers keep
  * decisions testable under local JVM unit tests where android.util.Size is stubbed.
  */
@@ -215,6 +312,7 @@ abstract class CameraStreamPipeline(
 ) {
     interface Callbacks {
         fun onDeviceOpened(pipeline: CameraStreamPipeline)
+        fun onSurfaceReady(pipeline: CameraStreamPipeline)
         fun onPreviewStarted(pipeline: CameraStreamPipeline)
         fun onPipelineError(pipeline: CameraStreamPipeline, error: DualCameraError)
         fun onStillBytesReady(pipeline: CameraStreamPipeline, snapshotId: Long, bytes: ByteArray)
@@ -227,6 +325,11 @@ abstract class CameraStreamPipeline(
 
     @Volatile
     var previewing: Boolean = false
+        private set
+
+    /** True once bindSurface has created both previewSurface and stillReader for this pipeline. */
+    @Volatile
+    var isSurfaceReady: Boolean = false
         private set
 
     var cameraDevice: CameraDevice? = null
@@ -264,6 +367,7 @@ abstract class CameraStreamPipeline(
                 return
             }
             cameraDevice = camera
+            Log.i(TAG, "onOpened($role) cameraId=$cameraId")
             callbacks.onDeviceOpened(this@CameraStreamPipeline)
         }
 
@@ -286,12 +390,43 @@ abstract class CameraStreamPipeline(
         }
     }
 
-    /** Called once both devices have completed [onOpened], ensuring HAL allocates concurrent ISP resources. */
-    fun startCaptureSession() {
-        handler.post {
-            if (!closed && cameraDevice != null && captureSession == null) {
-                createCaptureSessionInternal()
-            }
+    /**
+     * Phase B entry: opens this pipeline's camera device. Called concurrently for both pipelines
+     * by [DualCameraController.start]; deliberately decoupled from TextureView surface binding.
+     */
+    fun openCamera() {
+        if (closed) return
+        val posted = handler.post { openCameraInternal() }
+        if (!posted) {
+            Log.w(TAG, "$role: handler unavailable while opening camera")
+            fail(DualCameraError(role, DualCameraFailureKind.UNKNOWN, "background handler unavailable"))
+        }
+    }
+
+    /**
+     * Phase D entry: called by the controller only after the Open-Open barrier is satisfied
+     * (both devices onOpened and both surfaces ready). Never invoked from a single pipeline.
+     */
+    fun configureSession() {
+        val posted = handler.post {
+            if (closed || !isSurfaceReady) return@post
+            if (cameraDevice == null || previewSurface == null || stillReader == null) return@post
+            if (captureSession != null) return@post
+            Log.i(TAG, "createCaptureSession($role)")
+            createCaptureSessionInternal()
+        }
+        if (!posted) {
+            Log.w(TAG, "$role: handler unavailable while configuring session")
+        }
+    }
+
+    /** Non-blocking safe teardown used to close the peer pipeline when one side fails. */
+    fun abortOnFailure() {
+        val posted = handler.post {
+            if (!closed) teardownPipeline()
+        }
+        if (!posted) {
+            Log.w(TAG, "$role: handler unavailable while aborting pipeline")
         }
     }
 
@@ -301,7 +436,7 @@ abstract class CameraStreamPipeline(
         }
     }
 
-    /** Attaches this pipeline's listener to its TextureView and opens immediately if already ready. */
+    /** Attaches this pipeline's listener and binds an already available surface, if any. */
     fun attach() {
         if (closed) return
         textureView.addOnLayoutChangeListener(layoutListener)
@@ -321,7 +456,7 @@ abstract class CameraStreamPipeline(
     /** Called from the TextureView listener on the main thread. */
     fun onSurfaceAvailable(surfaceTexture: SurfaceTexture, width: Int, height: Int) {
         if (closed) return
-        if (!handler.post { bindSurfaceAndOpen(surfaceTexture, width, height) }) {
+        if (!handler.post { bindSurface(surfaceTexture, width, height) }) {
             Log.w(TAG, "$role: handler unavailable while binding surface")
         }
     }
@@ -338,8 +473,15 @@ abstract class CameraStreamPipeline(
         handler.post { if (!closed) teardownPipeline() }
     }
 
-    private fun bindSurfaceAndOpen(surfaceTexture: SurfaceTexture, width: Int, height: Int) {
-        if (closed || opening || cameraDevice != null || previewSurface != null) return
+    private fun bindSurface(surfaceTexture: SurfaceTexture, width: Int, height: Int) {
+        if (closed) return
+        if (previewSurface != null) {
+            if (!isSurfaceReady) {
+                isSurfaceReady = true
+                callbacks.onSurfaceReady(this)
+            }
+            return
+        }
 
         val chars = try {
             cameraManager.getCameraCharacteristics(cameraId)
@@ -391,13 +533,20 @@ abstract class CameraStreamPipeline(
         }
 
         applyPreviewTransform()
-        openCameraInternal()
+        isSurfaceReady = true
+        Log.i(
+            TAG,
+            "bindSurface($role) preview=${previewSize.width}x${previewSize.height} " +
+                "still=${stillSize.width}x${stillSize.height}"
+        )
+        callbacks.onSurfaceReady(this)
     }
 
     @SuppressLint("MissingPermission")
     private fun openCameraInternal() {
         if (closed || opening || cameraDevice != null) return
         opening = true
+        Log.i(TAG, "openCamera($role) cameraId=$cameraId")
         try {
             cameraManager.openCamera(cameraId, stateCallback, handler)
         } catch (e: SecurityException) {
@@ -440,12 +589,14 @@ abstract class CameraStreamPipeline(
                                 return
                             }
                             captureSession = session
+                            Log.i(TAG, "onConfigured($role)")
                             startPreviewInternal(session)
                         }
 
                         override fun onConfigureFailed(session: CameraCaptureSession) {
                             runCatching { session.close() }
                             if (closed || generation != sessionGeneration) return
+                            Log.w(TAG, "onConfigureFailed($role)")
                             fail(
                                 DualCameraError(
                                     role,
@@ -475,12 +626,14 @@ abstract class CameraStreamPipeline(
                             return
                         }
                         captureSession = session
+                        Log.i(TAG, "onConfigured($role)")
                         startPreviewInternal(session)
                     }
 
                     override fun onConfigureFailed(session: CameraCaptureSession) {
                         runCatching { session.close() }
                         if (closed || generation != sessionGeneration) return
+                        Log.w(TAG, "onConfigureFailed($role)")
                         fail(
                             DualCameraError(
                                 role,
@@ -512,6 +665,7 @@ abstract class CameraStreamPipeline(
             applyStabilization(builder)
             session.setRepeatingRequest(builder.build(), null, handler)
             previewing = true
+            Log.i(TAG, "setRepeatingRequest($role)")
             callbacks.onPreviewStarted(this)
         } catch (e: CameraAccessException) {
             fail(DualCameraError.fromAccessException(role, e))
@@ -679,6 +833,7 @@ abstract class CameraStreamPipeline(
         sessionGeneration++
         previewing = false
         opening = false
+        isSurfaceReady = false
         pendingSnapshotId = 0L
 
         runCatching { captureSession?.stopRepeating() }
@@ -705,7 +860,7 @@ abstract class CameraStreamPipeline(
     }
 
     private companion object {
-        const val TAG = "DualCameraPipeline"
+        const val TAG = "DualCameraController"
         const val JPEG_QUALITY = 95
     }
 }
@@ -789,7 +944,11 @@ class DualCameraController(
     private val snapshotLock = Any()
     private var activeSnapshotId = 0L
     private val pendingSnapshotRoles = mutableSetOf<DualCameraRole>()
-    private val openedRoles = mutableSetOf<DualCameraRole>()
+    private val barrier = ConcurrentBarrier()
+
+    /** Current strict Open-Open -> Config-Config lifecycle state. */
+    val state: ConcurrentState
+        get() = synchronized(this) { barrier.state }
 
     private val primaryThread = HandlerThread("DualCam-Primary").apply { start() }
     private val secondaryThread = HandlerThread("DualCam-Secondary").apply { start() }
@@ -862,14 +1021,24 @@ class DualCameraController(
         secondaryPipeline.applyPreviewTransform()
     }
 
-    /** Starts both pipelines. Must be called on the main thread. */
+    /**
+     * Starts both pipelines. Must be called on the main thread.
+     *
+     * Phase A/B: attaches the TextureView listeners (surface binding runs independently on each
+     * pipeline handler) and immediately dispatches openCamera(Primary) & openCamera(Secondary)
+     * concurrently on the two dedicated handler threads.
+     */
     fun start() {
         if (released.get() || !started.compareAndSet(false, true)) return
         synchronized(this) {
-            openedRoles.clear()
+            barrier.reset()
+            barrier.onOpenRequested()
         }
         primaryPipeline.attach()
         secondaryPipeline.attach()
+        Log.i(TAG, "openCamera(Primary) & openCamera(Secondary) ids=$primaryId/$secondaryId")
+        primaryPipeline.openCamera()
+        secondaryPipeline.openCamera()
     }
 
     /**
@@ -960,19 +1129,55 @@ class DualCameraController(
     }
 
     override fun onDeviceOpened(pipeline: CameraStreamPipeline) {
+        var shouldAbort = false
+        var openedCount = 0
         synchronized(this) {
-            if (released.get()) return
-            openedRoles.add(pipeline.role)
-            Log.d(TAG, "onDeviceOpened: role=${pipeline.role}, total=${openedRoles.size}/2")
-            if (openedRoles.size >= 2) {
-                primaryPipeline.startCaptureSession()
-                secondaryPipeline.startCaptureSession()
+            if (released.get() || barrier.isFailed) {
+                shouldAbort = true
+            } else {
+                openedCount = barrier.onDeviceOpened(pipeline.role)
+                Log.i(TAG, "onDeviceOpened(${pipeline.role.label}) ($openedCount/2)")
             }
         }
+        if (shouldAbort) {
+            pipeline.abortOnFailure()
+            return
+        }
+        checkAndTriggerSessions()
+    }
+
+    override fun onSurfaceReady(pipeline: CameraStreamPipeline) {
+        Log.i(TAG, "onSurfaceReady(${pipeline.role.label})")
+        checkAndTriggerSessions()
+    }
+
+    /**
+     * Strict Open-Open barrier: both callbacks must have reported onOpened (openedRoles.size >= 2)
+     * AND both pipeline surfaces must be ready before dispatching createCaptureSession to either
+     * pipeline. Config is dispatched simultaneously to both handlers and at most once.
+     */
+    private fun checkAndTriggerSessions() {
+        var dispatch = false
+        synchronized(this) {
+            if (released.get()) return
+            barrier.updateSurfaceReady(DualCameraRole.PRIMARY, primaryPipeline.isSurfaceReady)
+            barrier.updateSurfaceReady(DualCameraRole.SECONDARY, secondaryPipeline.isSurfaceReady)
+            dispatch = barrier.tryEnterConfigPhase()
+        }
+        if (!dispatch) return
+        Log.i(TAG, "Barrier passed: Both cameras are OPEN. Entering Config-Config phase.")
+        Log.i(TAG, "createCaptureSession(Primary) & createCaptureSession(Secondary)")
+        primaryPipeline.configureSession()
+        secondaryPipeline.configureSession()
     }
 
     override fun onPreviewStarted(pipeline: CameraStreamPipeline) {
         val role = pipeline.role
+        synchronized(this) {
+            if (released.get()) return
+            barrier.onPreviewStarted()
+        }
+        Log.i(TAG, "onPreviewStarted(${role.label})")
         mainHandler.post {
             if (released.get()) return@post
             listener.onPreviewStarted(role)
@@ -980,9 +1185,25 @@ class DualCameraController(
     }
 
     override fun onPipelineError(pipeline: CameraStreamPipeline, error: DualCameraError) {
+        var otherToAbort: CameraStreamPipeline? = null
+        var report = false
         synchronized(this) {
-            openedRoles.remove(pipeline.role)
+            if (released.get()) return
+            val alreadyFailed = barrier.isFailed
+            barrier.onFailure(pipeline.role)
+            if (!alreadyFailed) {
+                report = true
+                otherToAbort =
+                    if (pipeline.role == DualCameraRole.PRIMARY) secondaryPipeline else primaryPipeline
+            }
         }
+        if (!report) return
+        Log.w(
+            TAG,
+            "Pipeline error (${pipeline.role.label}:${error.kind}): ${error.detail}; " +
+                "aborting peer pipeline to avoid orphan handles"
+        )
+        otherToAbort?.abortOnFailure()
         mainHandler.post {
             if (!released.get()) listener.onPipelineError(error)
         }
@@ -1023,7 +1244,7 @@ class DualCameraController(
             pendingSnapshotRoles.clear()
         }
         synchronized(this) {
-            openedRoles.clear()
+            barrier.markClosed()
         }
         capturing.set(false)
 

@@ -49,6 +49,19 @@ class DualCameraControllerTest {
     }
 
     @Test
+    fun stillRespectsConcurrentWidthCap() {
+        val jpegs = listOf(Dim(4000, 2250), Dim(1920, 1080), Dim(1280, 720))
+        assertEquals(
+            Dim(1920, 1080),
+            PreviewSizePolicy.chooseStillDim(
+                jpegs,
+                Dim(1280, 720),
+                PreviewSizePolicy.CONCURRENT_STILL_MAX_WIDTH
+            )
+        )
+    }
+
+    @Test
     fun stillFallsBackToLargestAvailableWhenAspectDoesNotMatch() {
         val jpegs = listOf(Dim(4032, 3024), Dim(1920, 1440))
         assertEquals(Dim(4032, 3024), PreviewSizePolicy.chooseStillDim(jpegs, Dim(1280, 720)))
