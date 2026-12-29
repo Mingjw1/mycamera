@@ -28,9 +28,9 @@ import com.mingjw.camera.core.physical.AuxCameraManager
 import java.util.concurrent.Executors
 
 /**
- * Test Hub home: a lightweight navigation centre with the four top-level entries. The detailed
+ * Test Hub home: a lightweight navigation centre with the five top-level entries. The detailed
  * configuration lives in CameraStudioActivity (Photo/Video), ComboExplorerActivity (HAL combos and
- * mandatory sweep), PhysicalMultiCameraActivity and StressLabActivity.
+ * mandatory sweep), PhysicalMultiCameraActivity, StressLabActivity and DualCameraActivity.
  */
 class SelectorActivity : AppCompatActivity() {
 
@@ -77,6 +77,9 @@ class SelectorActivity : AppCompatActivity() {
         }
         bindCard(R.id.card_stress_lab, R.id.btn_open_stress_lab) {
             startActivity(Intent(this, StressLabActivity::class.java))
+        }
+        bindCard(R.id.card_dual_camera, R.id.btn_open_dual_camera) {
+            startActivity(Intent(this, DualCameraActivity::class.java))
         }
 
         if (hasCameraPermission()) loadDeviceSummary()

@@ -318,6 +318,55 @@
                 </LinearLayout>
             </LinearLayout>
 
+            <!-- Card 5: Dual Camera (前后双摄) -->
+            <LinearLayout
+                android:id="@+id/card_dual_camera"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal"
+                android:background="@drawable/bg_test_card"
+                android:padding="16dp"
+                android:layout_marginBottom="14dp"
+                android:clickable="true"
+                android:focusable="true">
+
+                <TextView
+                    android:layout_width="52dp"
+                    android:layout_height="wrap_content"
+                    android:gravity="center"
+                    android:paddingTop="2dp"
+                    android:text="👥"
+                    android:textSize="30sp" />
+
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_weight="1"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="12dp"
+                    android:orientation="vertical">
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="Dual Camera (前后双摄)"
+                        android:textColor="#BA68C8"
+                        android:textSize="17sp"
+                        android:textStyle="bold" />
+
+                    <TextView style="@style/TestCardDesc" android:text="Concurrent streaming of front &amp; back cameras simultaneously. Split-screen &amp; PiP layout, camera swapping, and synchronized dual capture." />
+
+                    <Button
+                        android:id="@+id/btn_open_dual_camera"
+                        android:layout_width="match_parent"
+                        android:layout_height="42dp"
+                        android:layout_marginTop="10dp"
+                        android:text="👥 OPEN DUAL CAMERA"
+                        android:textColor="#FFFFFF"
+                        android:backgroundTint="#6A1B9A"
+                        android:textSize="12sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
+            </LinearLayout>
         </LinearLayout>
     </ScrollView>
 </LinearLayout>
