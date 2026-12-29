@@ -237,15 +237,38 @@
         android:background="#000000"
         android:clipChildren="true">
 
-        <TextureView
-            android:id="@+id/texture_primary"
+        <androidx.cardview.widget.CardView
+            android:id="@+id/card_primary"
             android:layout_width="0dp"
             android:layout_height="0dp"
+            app:cardBackgroundColor="#000000"
+            app:cardCornerRadius="0dp"
+            app:cardElevation="0dp"
+            app:cardPreventCornerOverlap="false"
             app:layout_constraintBottom_toTopOf="@id/split_divider"
             app:layout_constraintEnd_toEndOf="parent"
             app:layout_constraintStart_toStartOf="parent"
             app:layout_constraintTop_toTopOf="parent"
-            app:layout_constraintVertical_weight="1" />
+            app:layout_constraintVertical_weight="1">
+
+            <TextureView
+                android:id="@+id/texture_primary"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent" />
+
+            <TextView
+                android:id="@+id/txt_pip_hint_primary"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="bottom|start"
+                android:background="#66000000"
+                android:paddingHorizontal="6dp"
+                android:paddingVertical="2dp"
+                android:text="点击互换"
+                android:textColor="#FFFFFF"
+                android:textSize="9sp"
+                android:visibility="gone" />
+        </androidx.cardview.widget.CardView>
 
         <View
             android:id="@+id/split_divider"
@@ -255,7 +278,7 @@
             app:layout_constraintBottom_toTopOf="@id/card_secondary"
             app:layout_constraintEnd_toEndOf="parent"
             app:layout_constraintStart_toStartOf="parent"
-            app:layout_constraintTop_toBottomOf="@id/texture_primary" />
+            app:layout_constraintTop_toBottomOf="@id/card_primary" />
 
         <androidx.cardview.widget.CardView
             android:id="@+id/card_secondary"

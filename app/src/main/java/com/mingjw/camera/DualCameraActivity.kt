@@ -55,9 +55,11 @@ class DualCameraActivity : AppCompatActivity(), DualCameraController.Listener {
     private lateinit var previewContainer: ConstraintLayout
     private lateinit var texturePrimary: TextureView
     private lateinit var textureSecondary: TextureView
+    private lateinit var cardPrimary: CardView
     private lateinit var cardSecondary: CardView
     private lateinit var splitDivider: View
-    private lateinit var pipHint: TextView
+    private lateinit var txtPipHintPrimary: TextView
+    private lateinit var txtPipHintSecondary: TextView
     private lateinit var spinnerPrimary: Spinner
     private lateinit var spinnerSecondary: Spinner
     private lateinit var spinnerResolution: Spinner
@@ -99,8 +101,11 @@ class DualCameraActivity : AppCompatActivity(), DualCameraController.Listener {
     private var suppressSpinnerCallbacks = false
 
     private var layoutMode = LayoutMode.SPLIT
-    private lateinit var splitConstraints: ConstraintSet
-    private lateinit var pipConstraints: ConstraintSet
+    private var isSwapped = false
+    private lateinit var splitNormalConstraints: ConstraintSet
+    private lateinit var splitSwappedConstraints: ConstraintSet
+    private lateinit var pipNormalConstraints: ConstraintSet
+    private lateinit var pipSwappedConstraints: ConstraintSet
 
     private val previewingRoles = mutableSetOf<DualCameraRole>()
     private var captureBusy = false
@@ -126,7 +131,7 @@ class DualCameraActivity : AppCompatActivity(), DualCameraController.Listener {
         bindViews()
         buildModeConstraints()
         setupListeners()
-        applyLayoutMode(LayoutMode.SPLIT)
+        applyLayoutModeAndSwap(LayoutMode.SPLIT, false)
         updateShutterEnabled()
 
         if (!hasCameraPermission()) {
@@ -152,6 +157,7 @@ class DualCameraActivity : AppCompatActivity(), DualCameraController.Listener {
     }
 
     override fun onDestroy() {
+        activityResumed = false
         cancelPendingRestart()
         releaseController()
         uiHandler.removeCallbacksAndMessages(null)
@@ -178,9 +184,11 @@ class DualCameraActivity : AppCompatActivity(), DualCameraController.Listener {
         previewContainer = findViewById(R.id.preview_container)
         texturePrimary = findViewById(R.id.texture_primary)
         textureSecondary = findViewById(R.id.texture_secondary)
+        cardPrimary = findViewById(R.id.card_primary)
         cardSecondary = findViewById(R.id.card_secondary)
         splitDivider = findViewById(R.id.split_divider)
-        pipHint = findViewById(R.id.txt_pip_hint)
+        txtPipHintPrimary = findViewById(R.id.txt_pip_hint_primary)
+        txtPipHintSecondary = findViewById(R.id.txt_pip_hint)
         spinnerPrimary = findViewById(R.id.spinner_primary)
         spinnerSecondary = findViewById(R.id.spinner_secondary)
         btnModeSplit = findViewById(R.id.btn_mode_split)
@@ -200,60 +208,191 @@ class DualCameraActivity : AppCompatActivity(), DualCameraController.Listener {
         (value * resources.displayMetrics.density + 0.5f).toInt()
 
     private fun buildModeConstraints() {
-        splitConstraints = ConstraintSet().apply { clone(previewContainer) }
+        splitNormalConstraints = ConstraintSet().apply {
+            clone(previewContainer)
+            setVisibility(R.id.split_divider, View.VISIBLE)
 
-        pipConstraints = ConstraintSet().apply {
+            clear(R.id.card_primary)
+            connect(R.id.card_primary, ConstraintSet.TOP, ConstraintSet.PARENT_ID, ConstraintSet.TOP)
+            connect(R.id.card_primary, ConstraintSet.BOTTOM, R.id.split_divider, ConstraintSet.TOP)
+            connect(R.id.card_primary, ConstraintSet.START, ConstraintSet.PARENT_ID, ConstraintSet.START)
+            connect(R.id.card_primary, ConstraintSet.END, ConstraintSet.PARENT_ID, ConstraintSet.END)
+            constrainWidth(R.id.card_primary, 0)
+            constrainHeight(R.id.card_primary, 0)
+            setVerticalWeight(R.id.card_primary, 1f)
+
+            clear(R.id.split_divider)
+            connect(R.id.split_divider, ConstraintSet.TOP, R.id.card_primary, ConstraintSet.BOTTOM)
+            connect(R.id.split_divider, ConstraintSet.BOTTOM, R.id.card_secondary, ConstraintSet.TOP)
+            connect(R.id.split_divider, ConstraintSet.START, ConstraintSet.PARENT_ID, ConstraintSet.START)
+            connect(R.id.split_divider, ConstraintSet.END, ConstraintSet.PARENT_ID, ConstraintSet.END)
+            constrainWidth(R.id.split_divider, 0)
+            constrainHeight(R.id.split_divider, dp(1))
+
+            clear(R.id.card_secondary)
+            connect(R.id.card_secondary, ConstraintSet.TOP, R.id.split_divider, ConstraintSet.BOTTOM)
+            connect(R.id.card_secondary, ConstraintSet.BOTTOM, ConstraintSet.PARENT_ID, ConstraintSet.BOTTOM)
+            connect(R.id.card_secondary, ConstraintSet.START, ConstraintSet.PARENT_ID, ConstraintSet.START)
+            connect(R.id.card_secondary, ConstraintSet.END, ConstraintSet.PARENT_ID, ConstraintSet.END)
+            constrainWidth(R.id.card_secondary, 0)
+            constrainHeight(R.id.card_secondary, 0)
+            setVerticalWeight(R.id.card_secondary, 1f)
+        }
+
+        splitSwappedConstraints = ConstraintSet().apply {
+            clone(previewContainer)
+            setVisibility(R.id.split_divider, View.VISIBLE)
+
+            clear(R.id.card_secondary)
+            connect(R.id.card_secondary, ConstraintSet.TOP, ConstraintSet.PARENT_ID, ConstraintSet.TOP)
+            connect(R.id.card_secondary, ConstraintSet.BOTTOM, R.id.split_divider, ConstraintSet.TOP)
+            connect(R.id.card_secondary, ConstraintSet.START, ConstraintSet.PARENT_ID, ConstraintSet.START)
+            connect(R.id.card_secondary, ConstraintSet.END, ConstraintSet.PARENT_ID, ConstraintSet.END)
+            constrainWidth(R.id.card_secondary, 0)
+            constrainHeight(R.id.card_secondary, 0)
+            setVerticalWeight(R.id.card_secondary, 1f)
+
+            clear(R.id.split_divider)
+            connect(R.id.split_divider, ConstraintSet.TOP, R.id.card_secondary, ConstraintSet.BOTTOM)
+            connect(R.id.split_divider, ConstraintSet.BOTTOM, R.id.card_primary, ConstraintSet.TOP)
+            connect(R.id.split_divider, ConstraintSet.START, ConstraintSet.PARENT_ID, ConstraintSet.START)
+            connect(R.id.split_divider, ConstraintSet.END, ConstraintSet.PARENT_ID, ConstraintSet.END)
+            constrainWidth(R.id.split_divider, 0)
+            constrainHeight(R.id.split_divider, dp(1))
+
+            clear(R.id.card_primary)
+            connect(R.id.card_primary, ConstraintSet.TOP, R.id.split_divider, ConstraintSet.BOTTOM)
+            connect(R.id.card_primary, ConstraintSet.BOTTOM, ConstraintSet.PARENT_ID, ConstraintSet.BOTTOM)
+            connect(R.id.card_primary, ConstraintSet.START, ConstraintSet.PARENT_ID, ConstraintSet.START)
+            connect(R.id.card_primary, ConstraintSet.END, ConstraintSet.PARENT_ID, ConstraintSet.END)
+            constrainWidth(R.id.card_primary, 0)
+            constrainHeight(R.id.card_primary, 0)
+            setVerticalWeight(R.id.card_primary, 1f)
+        }
+
+        pipNormalConstraints = ConstraintSet().apply {
             clone(previewContainer)
             setVisibility(R.id.split_divider, View.GONE)
 
-            // Primary fills the whole preview area.
-            connect(R.id.texture_primary, ConstraintSet.TOP, ConstraintSet.PARENT_ID, ConstraintSet.TOP)
-            connect(R.id.texture_primary, ConstraintSet.BOTTOM, ConstraintSet.PARENT_ID, ConstraintSet.BOTTOM)
-            connect(R.id.texture_primary, ConstraintSet.START, ConstraintSet.PARENT_ID, ConstraintSet.START)
-            connect(R.id.texture_primary, ConstraintSet.END, ConstraintSet.PARENT_ID, ConstraintSet.END)
-            setVerticalWeight(R.id.texture_primary, 0f)
+            clear(R.id.card_primary)
+            connect(R.id.card_primary, ConstraintSet.TOP, ConstraintSet.PARENT_ID, ConstraintSet.TOP)
+            connect(R.id.card_primary, ConstraintSet.BOTTOM, ConstraintSet.PARENT_ID, ConstraintSet.BOTTOM)
+            connect(R.id.card_primary, ConstraintSet.START, ConstraintSet.PARENT_ID, ConstraintSet.START)
+            connect(R.id.card_primary, ConstraintSet.END, ConstraintSet.PARENT_ID, ConstraintSet.END)
+            constrainWidth(R.id.card_primary, 0)
+            constrainHeight(R.id.card_primary, 0)
+            setVerticalWeight(R.id.card_primary, 0f)
 
-            // Secondary floats in the top-right corner at 140dp x 200dp.
-            clear(R.id.card_secondary, ConstraintSet.START)
-            clear(R.id.card_secondary, ConstraintSet.BOTTOM)
+            clear(R.id.card_secondary)
             connect(R.id.card_secondary, ConstraintSet.TOP, ConstraintSet.PARENT_ID, ConstraintSet.TOP)
             connect(R.id.card_secondary, ConstraintSet.END, ConstraintSet.PARENT_ID, ConstraintSet.END)
-            setVerticalWeight(R.id.card_secondary, 0f)
             setMargin(R.id.card_secondary, ConstraintSet.TOP, dp(12))
             setMargin(R.id.card_secondary, ConstraintSet.END, dp(12))
             constrainWidth(R.id.card_secondary, dp(140))
             constrainHeight(R.id.card_secondary, dp(200))
+            setVerticalWeight(R.id.card_secondary, 0f)
+        }
+
+        pipSwappedConstraints = ConstraintSet().apply {
+            clone(previewContainer)
+            setVisibility(R.id.split_divider, View.GONE)
+
+            clear(R.id.card_secondary)
+            connect(R.id.card_secondary, ConstraintSet.TOP, ConstraintSet.PARENT_ID, ConstraintSet.TOP)
+            connect(R.id.card_secondary, ConstraintSet.BOTTOM, ConstraintSet.PARENT_ID, ConstraintSet.BOTTOM)
+            connect(R.id.card_secondary, ConstraintSet.START, ConstraintSet.PARENT_ID, ConstraintSet.START)
+            connect(R.id.card_secondary, ConstraintSet.END, ConstraintSet.PARENT_ID, ConstraintSet.END)
+            constrainWidth(R.id.card_secondary, 0)
+            constrainHeight(R.id.card_secondary, 0)
+            setVerticalWeight(R.id.card_secondary, 0f)
+
+            clear(R.id.card_primary)
+            connect(R.id.card_primary, ConstraintSet.TOP, ConstraintSet.PARENT_ID, ConstraintSet.TOP)
+            connect(R.id.card_primary, ConstraintSet.END, ConstraintSet.PARENT_ID, ConstraintSet.END)
+            setMargin(R.id.card_primary, ConstraintSet.TOP, dp(12))
+            setMargin(R.id.card_primary, ConstraintSet.END, dp(12))
+            constrainWidth(R.id.card_primary, dp(140))
+            constrainHeight(R.id.card_primary, dp(200))
+            setVerticalWeight(R.id.card_primary, 0f)
         }
     }
 
-    private fun applyLayoutMode(mode: LayoutMode) {
+    private fun applyLayoutModeAndSwap(mode: LayoutMode, swapped: Boolean) {
         layoutMode = mode
+        isSwapped = swapped
         when (mode) {
             LayoutMode.SPLIT -> {
-                splitConstraints.applyTo(previewContainer)
+                if (!swapped) {
+                    splitNormalConstraints.applyTo(previewContainer)
+                } else {
+                    splitSwappedConstraints.applyTo(previewContainer)
+                }
                 splitDivider.visibility = View.VISIBLE
+
+                cardPrimary.radius = 0f
+                cardPrimary.cardElevation = 0f
+                cardPrimary.foreground = null
+                cardPrimary.clipToOutline = false
+                cardPrimary.setOnClickListener(null)
+                cardPrimary.isClickable = false
+                cardPrimary.isFocusable = false
+                txtPipHintPrimary.visibility = View.GONE
+
                 cardSecondary.radius = 0f
                 cardSecondary.cardElevation = 0f
                 cardSecondary.foreground = null
                 cardSecondary.clipToOutline = false
-                pipHint.visibility = View.GONE
                 cardSecondary.setOnClickListener(null)
                 cardSecondary.isClickable = false
                 cardSecondary.isFocusable = false
+                txtPipHintSecondary.visibility = View.GONE
+
                 btnModeSplit.backgroundTintList = ColorStateList.valueOf(COLOR_ACTIVE_MODE)
                 btnModePip.backgroundTintList = ColorStateList.valueOf(COLOR_INACTIVE_MODE)
             }
             LayoutMode.PIP -> {
-                pipConstraints.applyTo(previewContainer)
                 splitDivider.visibility = View.GONE
-                cardSecondary.radius = dp(16).toFloat()
-                cardSecondary.cardElevation = dp(12).toFloat()
-                cardSecondary.foreground = ContextCompat.getDrawable(this, R.drawable.bg_pip_stroke)
-                cardSecondary.clipToOutline = true
-                pipHint.visibility = View.VISIBLE
-                cardSecondary.setOnClickListener { swapCameras() }
-                cardSecondary.isClickable = true
-                cardSecondary.isFocusable = true
+                if (!swapped) {
+                    pipNormalConstraints.applyTo(previewContainer)
+
+                    cardPrimary.radius = 0f
+                    cardPrimary.cardElevation = 0f
+                    cardPrimary.foreground = null
+                    cardPrimary.clipToOutline = false
+                    cardPrimary.setOnClickListener(null)
+                    cardPrimary.isClickable = false
+                    txtPipHintPrimary.visibility = View.GONE
+
+                    cardSecondary.radius = dp(16).toFloat()
+                    cardSecondary.cardElevation = dp(12).toFloat()
+                    cardSecondary.foreground = ContextCompat.getDrawable(this, R.drawable.bg_pip_stroke)
+                    cardSecondary.clipToOutline = true
+                    cardSecondary.setOnClickListener { swapCameras() }
+                    cardSecondary.isClickable = true
+                    cardSecondary.isFocusable = true
+                    txtPipHintSecondary.visibility = View.VISIBLE
+                    cardSecondary.bringToFront()
+                } else {
+                    pipSwappedConstraints.applyTo(previewContainer)
+
+                    cardSecondary.radius = 0f
+                    cardSecondary.cardElevation = 0f
+                    cardSecondary.foreground = null
+                    cardSecondary.clipToOutline = false
+                    cardSecondary.setOnClickListener(null)
+                    cardSecondary.isClickable = false
+                    txtPipHintSecondary.visibility = View.GONE
+
+                    cardPrimary.radius = dp(16).toFloat()
+                    cardPrimary.cardElevation = dp(12).toFloat()
+                    cardPrimary.foreground = ContextCompat.getDrawable(this, R.drawable.bg_pip_stroke)
+                    cardPrimary.clipToOutline = true
+                    cardPrimary.setOnClickListener { swapCameras() }
+                    cardPrimary.isClickable = true
+                    cardPrimary.isFocusable = true
+                    txtPipHintPrimary.visibility = View.VISIBLE
+                    cardPrimary.bringToFront()
+                }
                 btnModeSplit.backgroundTintList = ColorStateList.valueOf(COLOR_INACTIVE_MODE)
                 btnModePip.backgroundTintList = ColorStateList.valueOf(COLOR_ACTIVE_MODE)
             }
@@ -266,8 +405,8 @@ class DualCameraActivity : AppCompatActivity(), DualCameraController.Listener {
 
     private fun setupListeners() {
         findViewById<ImageButton>(R.id.btn_back).setOnClickListener { finish() }
-        btnModeSplit.setOnClickListener { applyLayoutMode(LayoutMode.SPLIT) }
-        btnModePip.setOnClickListener { applyLayoutMode(LayoutMode.PIP) }
+        btnModeSplit.setOnClickListener { applyLayoutModeAndSwap(LayoutMode.SPLIT, isSwapped) }
+        btnModePip.setOnClickListener { applyLayoutModeAndSwap(LayoutMode.PIP, isSwapped) }
         btnSwap.setOnClickListener { swapCameras() }
         btnShutter.setOnClickListener { onShutterClick() }
 
@@ -518,17 +657,11 @@ class DualCameraActivity : AppCompatActivity(), DualCameraController.Listener {
             Toast.makeText(this, "正在拍照，请稍候再互换视角", Toast.LENGTH_SHORT).show()
             return
         }
-        if (cameraIds.size < 2 || selectedPrimaryId == selectedSecondaryId) return
-        val previousPrimary = selectedPrimaryId
-        selectedPrimaryId = selectedSecondaryId
-        selectedSecondaryId = previousPrimary
-        suppressSpinnerCallbacks = true
-        spinnerPrimary.setSelection(cameraIds.indexOf(selectedPrimaryId).coerceAtLeast(0), false)
-        spinnerSecondary.setSelection(cameraIds.indexOf(selectedSecondaryId).coerceAtLeast(0), false)
-        suppressSpinnerCallbacks = false
+        isSwapped = !isSwapped
+        applyLayoutModeAndSwap(layoutMode, isSwapped)
         swapThumbnails()
-        updateStatus("🔄 已互换前后视角 · 正在重新打开双摄…")
-        restartController()
+        val desc = if (!isSwapped) "后摄为主画面" else "前摄为主画面"
+        updateStatus("🔄 视角已瞬间对调 ($desc · 零重连不断流)")
     }
 
     private fun restartController(delayMs: Long = SWITCH_RESTART_DELAY_MS) {
@@ -706,14 +839,16 @@ class DualCameraActivity : AppCompatActivity(), DualCameraController.Listener {
                     val pBmp = capturedBitmaps[DualCameraRole.PRIMARY]
                     val sBmp = capturedBitmaps[DualCameraRole.SECONDARY]
                     if (pBmp != null && sBmp != null) {
+                        val baseBmp = if (!isSwapped) pBmp else sBmp
+                        val insetBmp = if (!isSwapped) sBmp else pBmp
                         val mode = layoutMode
                         val modeText = if (mode == LayoutMode.PIP) "画中画" else "上下分屏"
                         updateStatus("🎨 正在生成单张合成图 ($modeText 风格)…")
                         backgroundIo.execute {
                             val stitched = if (mode == LayoutMode.PIP) {
-                                DualImageStitcher.stitchPip(pBmp, sBmp)
+                                DualImageStitcher.stitchPip(baseBmp, insetBmp)
                             } else {
-                                DualImageStitcher.stitchSplit(pBmp, sBmp)
+                                DualImageStitcher.stitchSplit(baseBmp, insetBmp)
                             }
                             val jpegBytes = DualImageStitcher.bitmapToJpeg(stitched, quality = 95)
                             val tag = if (mode == LayoutMode.PIP) "IMG_DUAL_PIP" else "IMG_DUAL_SPLIT"
