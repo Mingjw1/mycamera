@@ -22,7 +22,7 @@ android {
         create("release") {
             val keystoreFile = (System.getenv("KEYSTORE_PATH") ?: findProperty("KEYSTORE_PATH") as String?)
                 ?.let { file(it) }
-            if (keystoreFile != null && keystoreFile.exists()) {
+            if (keystoreFile != null && keystoreFile.exists() && keystoreFile.length() > 0L) {
                 storeFile = keystoreFile
                 storePassword = System.getenv("KEYSTORE_PASSWORD") ?: findProperty("KEYSTORE_PASSWORD") as String?
                 keyAlias = System.getenv("KEY_ALIAS") ?: findProperty("KEY_ALIAS") as String?
@@ -40,7 +40,7 @@ android {
             )
             val keystoreFile = (System.getenv("KEYSTORE_PATH") ?: findProperty("KEYSTORE_PATH") as String?)
                 ?.let { file(it) }
-            if (keystoreFile != null && keystoreFile.exists()) {
+            if (keystoreFile != null && keystoreFile.exists() && keystoreFile.length() > 0L) {
                 signingConfig = signingConfigs.getByName("release")
             }
         }
