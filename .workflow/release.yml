@@ -5,8 +5,10 @@ displayName: Tag 触发自动发布 Release
 triggers:
   push:
     tags:
+      prefix:
+        - v
       include:
-        - "v*"
+        - '^v.*'
 
 stages:
 - name: 构建
