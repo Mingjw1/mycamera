@@ -14,7 +14,7 @@ import kotlin.random.Random
  * abortCaptures() (the HAL flush), setRepeatingRequest again.
  * - cycles: number of abortCaptures().
  * - interval_ms / jitter_ms: time between two aborts; 0 / 0 runs the next cycle right away.
- * - ev_list: EV steps of the Moto EV preview sequence (com.lenovo.moto.postproc.ev_info_list), injected
+ * - ev_list: EV steps of the vendor EV preview sequence, injected
  *   every ev_every cycles before the abort; the HAL marks the preview buffers of the non-zero EVs as
  *   errors (skip preview), counted from onCaptureBufferLost. Empty: no EV sequence.
  * - capture_every: a still request every N cycles before the abort (still in flight at the flush); 0: none.
@@ -38,7 +38,7 @@ data class FlushStressCommand(
 
     fun capturesStill(cycle: Int): Boolean = captureEvery > 0 && cycle % captureEvery == 0
 
-    /** com.lenovo.moto.postproc.ev_info_list: [ev_step, ae_lock, ae_bracket_mode] per frame; the HAL reads the EV only. */
+    /** Vendor EV info list: [ev_step, ae_lock, ae_bracket_mode] per frame; the HAL reads the EV only. */
     fun evInfoList(): IntArray = evList.flatMap { listOf(it, 0, 0) }.toIntArray()
 
     /** Preview frames the HAL should skip per EV sequence: from the first non-zero EV to the end. */

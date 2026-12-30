@@ -69,7 +69,7 @@ data class CaptureTestCommand(
  * - intent: still | preview | video_record | video_snapshot | zsl | manual -> CONTROL_CAPTURE_INTENT;
  *   unset keeps the template's.
  * - vendor_key / vendor_value: a vendor request tag (byte array), e.g.
- *   com.lenovo.moto.extension.night_request = hdr (a camera extension HDR request).
+ *   com.vendor.camera.extension.night_request = hdr (a camera extension HDR request).
  */
 data class ShotOptions(
     val flashMode: FlashMode = FlashMode.OFF,

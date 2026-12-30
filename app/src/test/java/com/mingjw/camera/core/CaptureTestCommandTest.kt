@@ -79,8 +79,8 @@ class CaptureTestCommandTest {
 
     @Test
     fun vendorTag() {
-        val shot = parse(mapOf("vendor_key" to "com.lenovo.moto.extension.night_request", "vendor_value" to "hdr")).shot
-        assertEquals("com.lenovo.moto.extension.night_request", shot.vendorKey)
+        val shot = parse(mapOf("vendor_key" to "com.vendor.camera.extension.night_request", "vendor_value" to "hdr")).shot
+        assertEquals("com.vendor.camera.extension.night_request", shot.vendorKey)
         assertEquals("hdr", shot.vendorValue)
         assertNull(parse(mapOf("vendor_key" to " ")).shot.vendorKey)
     }

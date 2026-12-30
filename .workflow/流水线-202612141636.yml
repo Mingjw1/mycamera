@@ -1,22 +1,24 @@
 version: "1.0"
-name: 构建
-displayName: 构建
+name: 构建与发布
+displayName: Android 测试与签名打包
 stages:
 - name: 构建
-  displayName: 构建
+  displayName: 编译测试与打包
   strategy: naturally
   trigger: auto
   steps:
   - step: build@android
     name: ""
-    displayName: Android 构建
+    displayName: Android 构建与签名
     jdkVersion: "21"
     gradleVersion: "9.0"
     buildToolsVersion: 35.0.1
     ndkVersion: 28.2.13676358
     commands:
+    - echo "$KEYSTORE_BASE64" | base64 -d > app/release.jks
     - chmod +x ./gradlew
-    - ./gradlew assembleDebug assembleRelease --no-daemon
+    - ./gradlew testReleaseUnitTest assembleDebug assembleRelease --no-daemon -PKEYSTORE_PATH="$(pwd)/app/release.jks"
+    - rm -f app/release.jks
     artifacts:
     - name: BUILD_ARTIFACT
       path:

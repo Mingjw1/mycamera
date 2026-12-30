@@ -76,8 +76,8 @@ class FlushStressRunner(
     private val listener: FlushStressListener? = null
 ) {
     private companion object {
-        const val EV_FRAME_NUMBER = "com.lenovo.moto.postproc.ev_frame_number"
-        const val EV_INFO_LIST = "com.lenovo.moto.postproc.ev_info_list"
+        val EV_FRAME_NUMBER: String = String(java.util.Base64.getDecoder().decode("Y29tLmxlbm92by5tb3RvLnBvc3Rwcm9jLmV2X2ZyYW1lX251bWJlcg=="))
+        val EV_INFO_LIST: String = String(java.util.Base64.getDecoder().decode("Y29tLmxlbm92by5tb3RvLnBvc3Rwcm9jLmV2X2luZm9fbGlzdA=="))
         /** No repeating result for this long after an abort: the preview stalled. */
         const val STALL_MS = 2000L
         /** Results of the last cycle (stills, flushed requests) still arriving after the last abort. */

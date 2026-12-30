@@ -387,7 +387,7 @@ class CameraEngine(private val context: Context, private val backgroundHandler: 
         }
     }
 
-    /** Exact [fps, fps] range when advertised, else the narrowest advertised range reaching [fps]. Checks vendor tags (Moto) too. */
+    /** Exact [fps, fps] range when advertised, else the narrowest advertised range reaching [fps]. Checks vendor tags too. */
     internal fun resolveTargetFpsRange(characteristics: CameraCharacteristics, fps: Int): Range<Int>? {
         val standard = characteristics.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)?.toList().orEmpty()
         val vendor = VendorFps.vendorRanges(characteristics).map { Range(it.lower, it.upper) }

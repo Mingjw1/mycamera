@@ -386,7 +386,7 @@ class CameraStudioActivity : AppCompatActivity() {
             spinnerVideoSize.setSelection(common.indexOf(default).coerceAtLeast(0))
         }
 
-        // FPS: offer 30/60 when advertised by standard AE target ranges or Moto/vendor tags (e.g. [60, 60]).
+        // FPS: offer 30/60 when advertised by standard AE target ranges or custom vendor tags (e.g. [60, 60]).
         val standardRanges = chars.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)?.toList().orEmpty()
         val vendorRanges = VendorFps.vendorRanges(chars).map { Range(it.lower, it.upper) }
         val allRanges = standardRanges + vendorRanges
@@ -396,7 +396,7 @@ class CameraStudioActivity : AppCompatActivity() {
         videoFpsOptions = fpsOptions
         spinnerVideoFps.adapter = adapterOf(fpsOptions.map { fps ->
             val fromVendorOnly = vendorRanges.any { it.upper >= fps } && standardRanges.none { it.upper >= fps }
-            if (fromVendorOnly) "$fps fps (Moto)" else "$fps fps"
+            if (fromVendorOnly) "$fps fps (Vendor)" else "$fps fps"
         })
         spinnerVideoFps.setSelection(fpsOptions.indexOf(30).coerceAtLeast(0))
 

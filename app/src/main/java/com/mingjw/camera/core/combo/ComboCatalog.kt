@@ -99,7 +99,7 @@ object ComboCatalog {
         Log.d(TAG, "camera $cameraId: ${raw.size} mandatory combos → ${shapes.size} shapes: ${shapes.map { it.signature }}")
 
         // ITS lists 30/60-capped ranges first (_FPS_30_60); keep that order, then everything else by upper bound.
-        // Ranges only the vendor tag lists (Moto [60, 60]) are offered too and marked as such.
+        // Ranges only the vendor tag lists (Vendor [60, 60]) are offered too and marked as such.
         val standardFps = VendorFps.standardRanges(chars)
         val vendorFps = VendorFps.extraRanges(standardFps, VendorFps.vendorRanges(chars))
         if (vendorFps.isNotEmpty()) Log.d(TAG, "camera $cameraId: vendor-only fps ranges $vendorFps")

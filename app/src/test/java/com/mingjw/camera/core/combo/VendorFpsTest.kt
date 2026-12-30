@@ -3,7 +3,7 @@ package com.mingjw.camera.core.combo
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
-/** Moto edge 2025: standard list stops at [30, 30]; com.lenovo.moto.sensor.info.targetFpsRanges adds [60, 60]. */
+/** Custom vendor device: standard list stops at [30, 30]; vendor tag adds [60, 60]. */
 class VendorFpsTest {
     private val standard = VendorFps.parseRanges(intArrayOf(10, 10, 15, 15, 20, 20, 5, 24, 5, 30, 24, 30, 30, 30))
     private val vendor = VendorFps.parseRanges(intArrayOf(10, 10, 15, 15, 20, 20, 5, 24, 5, 30, 24, 30, 30, 30, 60, 60))

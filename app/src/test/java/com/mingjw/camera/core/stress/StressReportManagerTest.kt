@@ -26,7 +26,7 @@ class StressReportManagerTest {
     ) = StressReportManager(
         publicRootProvider = { publicRoot },
         fallbackRootProvider = { fallbackRoot },
-        deviceInfoProvider = { StressReportManager.DeviceInfo("Lenovo ThinkPhone", "Android 15 (API 35)") },
+        deviceInfoProvider = { StressReportManager.DeviceInfo("Test Device Pro", "Android 15 (API 35)") },
         timestampProvider = { fixedTimestamp },
         logcatProvider = { logcat }
     )
@@ -82,7 +82,7 @@ class StressReportManagerTest {
         assertEquals("CameraSwitchStress", json.getString("testName"))
         assertTrue(json.getString("timestamp").isNotBlank())
         assertEquals("FAILED", json.getString("status"))
-        assertEquals("Lenovo ThinkPhone", json.getString("deviceModel"))
+        assertEquals("Test Device Pro", json.getString("deviceModel"))
         assertEquals("Android 15 (API 35)", json.getString("osVersion"))
 
         val config = json.getJSONObject("config")

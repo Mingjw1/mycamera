@@ -22,3 +22,24 @@ __pycache__/
 test_output/
 out/
 .analysis/
+.superpowers/
+
+# Keystore and secrets
+*.jks
+*.keystore
+key_base64.txt
+
+# Non-APK documentation & reports
+docs/
+reports/
+MyCamera_PRD.md
+
+# Non-APK test & debug scripts
+tools/
+*.bat
+!gradlew.bat
+*.sh
+*.py
+
+# Android Studio IDE
+.idea/
