@@ -15,6 +15,7 @@ stages:
     buildToolsVersion: 35.0.1
     ndkVersion: 28.2.13676358
     commands:
+    - rm -rf ~/.gradle/wrapper/dists/
     - if [ -n "$KEYSTORE_BASE64" ]; then echo "$KEYSTORE_BASE64" | base64 -d > app/release.jks; fi
     - chmod +x ./gradlew
     - ./gradlew testReleaseUnitTest assembleDebug assembleRelease --no-daemon -PKEYSTORE_PATH="$(pwd)/app/release.jks"
@@ -27,7 +28,6 @@ stages:
       type: .tar.gz
     caches:
     - "~/.gradle/caches"
-    - "~/.gradle/wrapper"
     strategy:
       retry: "0"
       resource:
