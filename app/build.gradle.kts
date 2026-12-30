@@ -6,7 +6,9 @@ plugins {
 android {
     namespace = "com.mingjw.camera"
     compileSdk = 35
-    buildToolsVersion = "35.0.0"
+    buildToolsVersion = System.getenv("PLUGIN_ANDROID_BUILD_TOOLS_VERSION")
+        ?: System.getenv("ANDROID_BUILD_TOOLS_VERSION")
+        ?: "35.0.0"
 
     defaultConfig {
         applicationId = "com.mingjw.camera"
