@@ -16,6 +16,7 @@ stages:
     ndkVersion: 28.2.13676358
     commands:
     - rm -rf ~/.gradle/wrapper/dists/
+    - rm -f /root/.gradle/init.gradle ~/.gradle/init.gradle
     - if [ -n "$KEYSTORE_BASE64" ]; then echo "$KEYSTORE_BASE64" | base64 -d > app/release.jks; fi
     - chmod +x ./gradlew
     - ./gradlew testReleaseUnitTest assembleDebug assembleRelease --no-daemon -PKEYSTORE_PATH="$(pwd)/app/release.jks"
