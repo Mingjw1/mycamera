@@ -15,10 +15,12 @@ stages:
     buildToolsVersion: 35.0.1
     ndkVersion: 28.2.13676358
     commands:
-    - gradle assembleRelease
+    - chmod +x ./gradlew
+    - ./gradlew assembleDebug assembleRelease --no-daemon
     artifacts:
     - name: BUILD_ARTIFACT
       path:
+      - ./app/build/outputs/apk/debug
       - ./app/build/outputs/apk/release
       type: .tar.gz
     caches:
@@ -29,7 +31,10 @@ stages:
         cpu: "2"
         memory: "4"
 triggers:
-  trigger: manual
+  push:
+    branches:
+      precise:
+        - master
 notify: []
 strategy:
   blocking: true
