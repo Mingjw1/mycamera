@@ -11,7 +11,7 @@ stages:
     name: ""
     displayName: Android 构建与签名
     jdkVersion: "21"
-    gradleVersion: "8.11.1"
+    gradleVersion: "9.0"
     buildToolsVersion: 35.0.1
     ndkVersion: 28.2.13676358
     commands:
