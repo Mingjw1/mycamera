@@ -4,120 +4,76 @@
 
 #### Description
 
-A personal Camera2-based camera app, built as a **debugging and validation tool for Camera HAL / Framework / Vendor**
-work, independent of the system camera. It opens sessions with arbitrary ITS/VTS-style stream combinations
-(format, size, consumer, stream use case, 10-bit HDR) together with FPS, stabilization and dynamic-range settings,
-to check which feature combinations the HAL supports — while still offering a full capture path: photo, video,
-zoom and multi-camera switching.
+A professional Camera2-based debugging and validation camera app, built as an **in-depth analysis tool for Camera HAL / Framework / Vendor** development, independent of the system camera.
+It opens sessions with arbitrary ITS/VTS-style stream combinations (format, size, consumer, stream use case, 10-bit HDR) together with FPS, stabilization, and dynamic-range settings, to rapidly verify HAL and driver support for various feature combinations.
 
-Features:
+It also provides full camera pipelines including daily photo/video capture, HDR recording, zoom, physical multi-camera inspection, and concurrent dual-camera streaming.
 
-- **Feature-combo selector** (launcher `SelectorActivity`): enumerates combos per camera, queries a session-support verdict, remembers the last selection per camera
-- **Multi-stream sessions**: PRIVATE / JPEG / JPEG_R / YUV / RAW / P010, with TextureView / SurfaceView / MediaRecorder / MediaCodec / ImageReader consumers
-- **HDR recording**: HLG10 / HDR10 / Dolby Vision; the video encoder follows the camera stream's profile (HEVC Main10, Dolby Vision, ...) and the window switches to HDR color mode for HDR previews
-- **Zoom** driven by `CONTROL_ZOOM_RATIO_RANGE`, 1x on open
-- **Photo / video** with sensor-based JPEG orientation and recording orientation hint; gallery button shows real thumbnails
-- **Legacy flow** (`LegacySelectorActivity`): preset stream combos and stress-test entry points
+#### Key Features
+
+- **Feature Combo Selector** (`SelectorActivity`): Enumerates available stream combinations per camera, queries real-time Camera2 Session support verdicts, and remembers the last configuration for each camera.
+- **Camera Studio Professional Workbench** (`CameraStudioActivity`): Manual 3A controls (AE/AF/AWB), RAW capture coordination, high frame-rate video streaming, and real-time metering.
+- **Dual Camera Concurrent Mode** (`DualCameraActivity`):
+  - Simultaneous multi-camera streaming with real-time preview (Split-screen and Picture-in-Picture modes).
+  - Zero-reopen seamless camera viewport swapping (Exchange Viewport).
+  - One-click composite photo capture for PiP and Split modes.
+- **Physical Multi-Camera Inspector** (`PhysicalMultiCameraActivity`): Enumerates logical and hidden physical camera units, integrated with AUX Camera whitelist management and permission verification.
+- **Reliability & Stress Lab** (`StressLabActivity`): In-app rapid session switching stress tests and in-flight flush tests, generating standalone offline HTML diagnostics reports directly on device.
+- **Multi-Stream Session Support**: PRIVATE / JPEG / JPEG_R (Ultra HDR) / YUV / RAW / P010, with TextureView / SurfaceView / MediaRecorder / MediaCodec / ImageReader consumers.
+- **HDR Recording & Color Management**: HLG10 / HDR10 / Dolby Vision; the video encoder dynamically matches the camera stream profile (HEVC Main10, etc.), and the preview window automatically adapts to HDR Color Mode.
 
 #### Software Architecture
 
 ```
 app/src/main/java/com/mingjw/camera/
-├── SelectorActivity.kt          # launcher: feature-combo selector
-├── LegacySelectorActivity.kt    # legacy preset flow
-├── MainActivity.kt              # preview / photo / video UI
-├── algo/AlgorithmAdapter.kt     # third-party algorithm hook
+├── SelectorActivity.kt              # Launcher: Feature Combo selector
+├── CameraStudioActivity.kt          # Studio workbench: manual 3A, RAW capture
+├── DualCameraActivity.kt            # Dual camera: PiP, Split, viewport exchange
+├── PhysicalMultiCameraActivity.kt   # Physical multi-camera inspector & AUX whitelist
+├── StressLabActivity.kt             # In-app reliability & stress lab
+├── MainActivity.kt                  # Standard preview / capture UI
+├── algo/AlgorithmAdapter.kt         # Algorithm extension hook
 └── core/
-    ├── CameraEngine.kt          # CameraDevice / CaptureSession management
-    ├── StreamConfigurator.kt    # builds surfaces for a combo and opens the session
-    ├── VideoRecorderController.kt
-    ├── ZoomController.kt / MetadataProcessor.kt / MediaRepository.kt ...
-    └── combo/                   # combo parsing, support query, OutputConfiguration, encoder policy, ...
+    ├── CameraEngine.kt              # Core CameraDevice / CaptureSession pipeline
+    ├── StreamConfigurator.kt        # Dynamic surface creation & session setup
+    ├── concurrent/                  # Dual-camera controller & image stitcher
+    ├── physical/                    # Physical camera discovery & AUX manager
+    ├── stress/                      # Stress test runner & report manager
+    └── combo/                       # Combo parsing, support query, encoder policy
 ```
 
-Other files:
+#### Build & Installation
 
-| Path | Purpose |
-| --- | --- |
-| `MyCamera_PRD.md` | Design document (Chinese) |
-| `test_all_cameras_capture.*` | One-click launcher for all-cameras, all-resolutions, and all-formats (JPEG/JPEG_R/HEIC/RAW) capture & quality inspection |
-| `tools/test_all_cameras_capture.py` | Automated test runner: native Camera2 manifest extraction, ADB capture driving, image pulling, and 3D quality diagnostics |
-| `tools/inspect_captured_photos.py` | Standalone photo inspection tool: reports decoding integrity, dead frames, channel means, and entropy |
-| `tools/test_image_inspector.py` | Quality inspection engine unit tests (corrupt files, blank frames, green/pink screen heuristics) |
-| `run_feature_combo.sh` | Launch directly into a combo via adb intent |
-| `stress_test_*.sh/.bat`, `test_camera_switch.*`, `vts_rapid_session_stress.*` | Open/close and session-switch stress tests |
-| `vts_stream_tester.py` | Reads the device's stream configurations and runs combos in bulk |
-| `tools/gen_dv_preview_cube.py` | Generates an HLG→PQ preview 3D LUT from the device's `dolby_vision.cfg` |
+Prerequisites:
+- JDK 21 (configured as Gradle Daemon JVM)
+- Android SDK Platform 35, Build Tools 35.0.0
+- `minSdk = 26` (Android 8.0+ devices), `targetSdk = 35`, `compileSdk = 35`
 
-#### Installation
-
-Requires Android Studio with JDK 21 (the configured Gradle daemon JVM), Android SDK Platform 36, and SDK Build Tools 35.0.0. Use the bundled Gradle 8.11.1 wrapper with Android Gradle Plugin 8.10.1. `compileSdk` / `minSdk` / `targetSdk` are all **36** (Android 16+ devices); Java/Kotlin bytecode targets JVM 11.
-
+**1. Local Debug Build**:
 ```bash
 ./gradlew assembleDebug
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
+**2. Local Signed Release Build**:
+```bash
+# Set signing environment variables and build
+export KEYSTORE_PATH="/path/to/your/release.jks"
+export KEYSTORE_PASSWORD="your_password"
+export KEY_ALIAS="your_alias"
+export KEY_PASSWORD="your_password"
 
-#### Instructions
+./gradlew assembleRelease
+```
 
-1. Open MyCamera from the launcher, pick camera, stream combo, FPS, stabilization and HDR profile, then apply to enter preview
-2. Or launch a combo directly over adb (ITS style):
+**3. Gitee Go Automated CI Pipeline**:
+Integrated with Gitee Go CI (`.workflow/`), pushing to the `master` branch automatically runs unit tests and compiles a signed Release APK, downloadable directly from the pipeline artifacts.
 
-   ```bash
-   # ./run_feature_combo.sh [camera_id] [combo_spec] [fps_min] [fps_max] [eis_mode] [hdr_profile]
-   ./run_feature_combo.sh 0 "priv:1920x1080@texture+priv:1920x1080@recorder+jpeg:4096x3072@reader" 30 30 0 1
-   ```
+#### Unit Tests
 
-   `combo_spec` grammar: `<fmt>:<w>x<h>[@consumer][#uc=N][!hlg10]`, streams joined with `+`.
-   - fmt: `priv | jpeg | jpeg_r | yuv | raw | p010`
-   - consumer: `texture | view | recorder | codec | reader`
-   - eis_mode: `0=OFF 1=ON 2=PREVIEW_STABILIZATION`; hdr_profile: `1=STANDARD 2=HLG10` (other values are `DynamicRangeProfiles` constants)
-
-3. Logs:
-
-   ```bash
-   adb logcat -s LaunchOverrideManager CameraEngine StreamConfigurator SessionSupportQuery
-   ```
-
-4. **All-Cameras & Multi-Format Automated Testing & Quality Inspection**:
-
-   Based on the APK's real capture pipeline, automatically discovers all underlying logical and physical cameras (e.g. cameras 0-6), iterates all supported still resolutions, and inspects each photo for three key defects:
-   - **Corruption & Decode Check**: Dual verification via PIL headers and OpenCV matrix decode, catching truncated files and bitstream corruption;
-   - **Camera Freeze & Dead Frame Check**: Variance check ($std_y < 2.0$), detecting solid black/white frames, stalled buffers, or session timeouts;
-   - **Color Anomaly Check**: Analyzes $R/G/B$ channel balance and entropy, accurately flagging YUV 0 green screen bugs and UV inversion (pink/magenta frames).
-
-   **Quick Start**:
-   ```bash
-   # Windows
-   .\test_all_cameras_capture.bat
-
-   # Linux / macOS
-   ./test_all_cameras_capture.sh
-   ```
-
-   **Common Examples**:
-   ```bash
-   # Test both JPEG and JPEG_R (Ultra HDR) formats, limiting to first 3 sizes (smoke test)
-   python tools/test_all_cameras_capture.py --camera-ids 0,1 --formats jpeg,jpegr --max-sizes 3
-
-   # Specially diagnose whether HEIC causes vendor encoder stalls/hangs
-   python tools/test_all_cameras_capture.py --formats heic
-
-   # Print camera capabilities and planned matrix without capturing
-   python tools/test_all_cameras_capture.py --dry-run
-
-   # Resume interrupted run
-   python tools/test_all_cameras_capture.py --resume
-   ```
-
-   **Detailed Image Inspection Tool**:
-   To analyze previously pulled photos (stored in `test_output/run_*/captures/`):
-   ```bash
-   python tools/inspect_captured_photos.py
-   ```
-
-5. Unit tests: `./gradlew testDebugUnitTest`
+```bash
+./gradlew testReleaseUnitTest
+```
 
 #### License
 
