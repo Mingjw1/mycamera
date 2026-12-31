@@ -1,14 +1,12 @@
 version: "1.0"
 name: 自动发布发行版
-displayName: Tag 触发自动发布 Release
+displayName: 推送 Master 自动发布 Release
 
 triggers:
   push:
-    tags:
-      prefix:
-        - v
-      include:
-        - '^v.*'
+    branches:
+      precise:
+        - master
 
 stages:
 - name: 构建
@@ -30,6 +28,7 @@ stages:
     - chmod +x ./gradlew
     - ./gradlew testReleaseUnitTest assembleRelease --no-daemon -PKEYSTORE_PATH="$(pwd)/app/release.jks"
     - rm -f app/release.jks
+    - if [ -f app/build/outputs/apk/release/app-release-unsigned.apk ] && [ ! -f app/build/outputs/apk/release/app-release.apk ]; then cp app/build/outputs/apk/release/app-release-unsigned.apk app/build/outputs/apk/release/app-release.apk; fi
     artifacts:
     - name: RELEASE_APK
       path:
@@ -51,11 +50,17 @@ stages:
   - step: release@gitee
     name: release_gitee
     displayName: 自动创建 Release 并上传 APK
-    tagName: "${GITEE_TAG}"
-    releaseName: "MyCamera ${GITEE_TAG}"
+    tagName: "latest"
+    releaseName: "MyCamera 最新发布版 (Master Latest)"
     description: |
-      ### MyCamera 正式发行版 (${GITEE_TAG})
-      - 支持多摄并发（画中画、分屏、视口无缝切换）
+      ### MyCamera 最新自动构建版
+      - 触发分支: `${GITEE_BRANCH}`
+      - 提交哈希: `${GITEE_SHORT_COMMIT}`
+      - 构建编号: #${GITEE_PIPELINE_BUILD_NUMBER}
+      - 提交说明: ${GITEE_COMMIT_MESSAGE}
+
+      #### 功能特性：
+      - 支持前后双摄并发（画中画、分屏、视口无缝切换）
       - 支持 Camera Studio 手动 3A 与 RAW 捕获
       - 深度验证 HAL / Vendor 输出流组合
       - 包含底层物理镜头探测与白名单管理
@@ -66,3 +71,4 @@ stages:
       - "./app/build/outputs/apk/release/app-release.apk"
     prerelease: false
     allowUpdate: true
+

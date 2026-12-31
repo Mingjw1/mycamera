@@ -44,6 +44,8 @@ android {
                 ?.let { file(it) }
             if (keystoreFile != null && keystoreFile.exists() && keystoreFile.length() > 0L) {
                 signingConfig = signingConfigs.getByName("release")
+            } else {
+                signingConfig = signingConfigs.getByName("debug")
             }
         }
     }
