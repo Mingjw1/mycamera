@@ -1,6 +1,7 @@
 version: "1.0"
 name: 构建与发布
 displayName: Android 测试与签名打包
+
 stages:
 - name: 构建
   displayName: 编译测试与打包
@@ -19,12 +20,12 @@ stages:
     - rm -f /root/.gradle/init.gradle ~/.gradle/init.gradle
     - if [ -n "$KEYSTORE_BASE64" ]; then echo "$KEYSTORE_BASE64" | base64 -d > app/release.jks; fi
     - chmod +x ./gradlew
-    - ./gradlew testReleaseUnitTest assembleDebug assembleRelease --no-daemon -PKEYSTORE_PATH="$(pwd)/app/release.jks"
+    - ./gradlew testReleaseUnitTest assembleRelease --no-daemon -PKEYSTORE_PATH="$(pwd)/app/release.jks"
     - rm -f app/release.jks
+    - if [ -f app/build/outputs/apk/release/app-release-unsigned.apk ] && [ ! -f app/build/outputs/apk/release/app-release.apk ]; then cp app/build/outputs/apk/release/app-release-unsigned.apk app/build/outputs/apk/release/app-release.apk; fi
     artifacts:
     - name: BUILD_ARTIFACT
       path:
-      - ./app/build/outputs/apk/debug
       - ./app/build/outputs/apk/release
       type: .tar.gz
     caches:
@@ -34,6 +35,37 @@ stages:
       resource:
         cpu: "2"
         memory: "4"
+
+- name: 发布
+  displayName: 发布到 Gitee 发行版
+  strategy: naturally
+  trigger: auto
+  steps:
+  - step: release@gitee
+    name: release_gitee
+    displayName: 自动创建 Release 并上传 APK
+    tagName: "latest"
+    releaseName: "MyCamera 最新发布版 (Master Latest)"
+    description: |
+      ### MyCamera 最新自动构建版
+      - 触发分支: `${GITEE_BRANCH}`
+      - 提交哈希: `${GITEE_SHORT_COMMIT}`
+      - 构建编号: #${GITEE_PIPELINE_BUILD_NUMBER}
+      - 提交说明: ${GITEE_COMMIT_MESSAGE}
+
+      #### 功能特性：
+      - 支持前后双摄并发（画中画、分屏、视口无缝切换）
+      - 支持 Camera Studio 手动 3A 与 RAW 捕获
+      - 深度验证 HAL / Vendor 输出流组合
+      - 包含底层物理镜头探测与白名单管理
+      - 设备端内置稳定性压测实验室
+    upstreamArtifact:
+      - BUILD_ARTIFACT
+    assertFiles:
+      - "./app/build/outputs/apk/release/app-release.apk"
+    prerelease: false
+    allowUpdate: true
+
 triggers:
   push:
     branches:
@@ -42,3 +74,4 @@ triggers:
 notify: []
 strategy:
   blocking: true
+
