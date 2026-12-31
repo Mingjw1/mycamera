@@ -90,8 +90,11 @@ class DualCameraActivity : AppCompatActivity(), DualCameraController.Listener {
     private val uiHandler = Handler(Looper.getMainLooper())
     private var controller: DualCameraController? = null
     private var restartRunnable: Runnable? = null
+    private var isReleasing = false
+    private var pendingSwitchPair: Pair<String, String>? = null
 
     private var cameraIds: List<String> = emptyList()
+    private var currentSecondaryIds: List<String> = emptyList()
     private var facingById: Map<String, Int> = emptyMap()
     private var recommendedPairs: List<DualCameraDiscovery.DualCameraPair> = emptyList()
     private var selectedPrimaryId: String = "0"
@@ -415,12 +418,10 @@ class DualCameraActivity : AppCompatActivity(), DualCameraController.Listener {
                 if (suppressSpinnerCallbacks) return
                 val newId = cameraIds.getOrNull(position) ?: return
                 if (newId == selectedPrimaryId) return
-                if (newId == selectedSecondaryId) {
-                    revertSpinnerSelection()
-                    Toast.makeText(this@DualCameraActivity, "Primary 与 Secondary 不能选择同一颗相机", Toast.LENGTH_SHORT).show()
-                    return
-                }
                 selectedPrimaryId = newId
+                suppressSpinnerCallbacks = true
+                updateSecondarySpinner(newId)
+                suppressSpinnerCallbacks = false
                 onManualPairChanged()
             }
 
@@ -430,7 +431,7 @@ class DualCameraActivity : AppCompatActivity(), DualCameraController.Listener {
         spinnerSecondary.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
                 if (suppressSpinnerCallbacks) return
-                val newId = cameraIds.getOrNull(position) ?: return
+                val newId = currentSecondaryIds.getOrNull(position) ?: return
                 if (newId == selectedSecondaryId) return
                 if (newId == selectedPrimaryId) {
                     revertSpinnerSelection()
@@ -619,20 +620,38 @@ class DualCameraActivity : AppCompatActivity(), DualCameraController.Listener {
             android.R.layout.simple_spinner_item,
             labels
         ).also { it.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
+        spinnerPrimary.setSelection(cameraIds.indexOf(selectedPrimaryId).coerceAtLeast(0), false)
+        updateSecondarySpinner(selectedPrimaryId)
+        suppressSpinnerCallbacks = false
+    }
+
+    private fun updateSecondarySpinner(primaryId: String) {
+        val compatible = DualCameraDiscovery.filterCompatibleSecondaryIds(
+            selectedPrimaryId = primaryId,
+            allCameraIds = cameraIds,
+            facingById = facingById,
+            recommendedPairs = recommendedPairs
+        )
+        currentSecondaryIds = compatible
+        val labels = compatible.map { cameraLabel(it) }
         spinnerSecondary.adapter = ArrayAdapter(
             this,
             android.R.layout.simple_spinner_item,
             labels
         ).also { it.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
-        spinnerPrimary.setSelection(cameraIds.indexOf(selectedPrimaryId).coerceAtLeast(0), false)
-        spinnerSecondary.setSelection(cameraIds.indexOf(selectedSecondaryId).coerceAtLeast(0), false)
-        suppressSpinnerCallbacks = false
+
+        if (selectedSecondaryId !in compatible) {
+            selectedSecondaryId = compatible.firstOrNull() ?: selectedSecondaryId
+        }
+        val selIndex = compatible.indexOf(selectedSecondaryId).coerceAtLeast(0)
+        spinnerSecondary.setSelection(selIndex, false)
     }
 
     private fun revertSpinnerSelection() {
         suppressSpinnerCallbacks = true
         spinnerPrimary.setSelection(cameraIds.indexOf(selectedPrimaryId).coerceAtLeast(0), false)
-        spinnerSecondary.setSelection(cameraIds.indexOf(selectedSecondaryId).coerceAtLeast(0), false)
+        val secIndex = currentSecondaryIds.indexOf(selectedSecondaryId).coerceAtLeast(0)
+        spinnerSecondary.setSelection(secIndex, false)
         suppressSpinnerCallbacks = false
     }
 
@@ -664,24 +683,61 @@ class DualCameraActivity : AppCompatActivity(), DualCameraController.Listener {
         updateStatus("🔄 视角已瞬间对调 ($desc · 零重连不断流)")
     }
 
-    private fun restartController(delayMs: Long = SWITCH_RESTART_DELAY_MS) {
+    private fun restartController() {
         cancelPendingRestart()
-        releaseController()
         if (!activityResumed || isFinishing || isDestroyed) return
-        val runnable = Runnable {
-            restartRunnable = null
-            if (!activityResumed || isFinishing || isDestroyed) return@Runnable
-            if (hasCameraPermission() && cameraIds.size >= 2 && selectedPrimaryId != selectedSecondaryId) {
+        val targetPrimary = selectedPrimaryId
+        val targetSecondary = selectedSecondaryId
+        if (targetPrimary == targetSecondary) return
+
+        pendingSwitchPair = targetPrimary to targetSecondary
+
+        if (controller == null) {
+            if (!isReleasing) {
                 openController()
             }
+            return
         }
-        restartRunnable = runnable
-        uiHandler.postDelayed(runnable, delayMs)
+
+        if (isReleasing) {
+            // Already releasing previous session; pendingSwitchPair will be opened when release finishes
+            return
+        }
+
+        isReleasing = true
+        val official = isOfficialPair(targetPrimary, targetSecondary)
+        val source = if (official) "官方并发组合" else "兼容回退配对"
+        updateStatus("⏳ 正在安全释放上一路相机通道，准备切换至 · $source…")
+
+        val current = controller
+        controller = null
+        clearThumbnails()
+        previewingRoles.clear()
+        captureBusy = false
+        if (::btnShutter.isInitialized) updateShutterEnabled()
+
+        current?.release {
+            runOnUiThread {
+                isReleasing = false
+                if (!activityResumed || isFinishing || isDestroyed) {
+                    pendingSwitchPair = null
+                    return@runOnUiThread
+                }
+                val pending = pendingSwitchPair
+                pendingSwitchPair = null
+                if (pending != null && hasCameraPermission() && cameraIds.size >= 2 && pending.first != pending.second) {
+                    selectedPrimaryId = pending.first
+                    selectedSecondaryId = pending.second
+                    openController()
+                }
+            }
+        }
     }
 
     private fun cancelPendingRestart() {
         restartRunnable?.let { uiHandler.removeCallbacks(it) }
         restartRunnable = null
+        pendingSwitchPair = null
     }
 
     private fun openController() {
@@ -692,7 +748,9 @@ class DualCameraActivity : AppCompatActivity(), DualCameraController.Listener {
         snapshotResults.clear()
         snapshotMessages.clear()
         capturedBitmaps.clear()
-        updateStatus("⏳ 正在并发打开双摄 · Primary ID $selectedPrimaryId / Secondary ID $selectedSecondaryId…")
+        val official = isOfficialPair(selectedPrimaryId, selectedSecondaryId)
+        val source = if (official) "官方并发组合" else "兼容回退配对"
+        updateStatus("⏳ 正在并发打开双摄 · $source · Primary ID $selectedPrimaryId / Secondary ID $selectedSecondaryId…")
         val newController = DualCameraController(
             cameraManager = cameraManager,
             mediaRepository = mediaRepo,
@@ -711,9 +769,15 @@ class DualCameraActivity : AppCompatActivity(), DualCameraController.Listener {
     }
 
     private fun releaseController() {
+        cancelPendingRestart()
         val current = controller
         controller = null
-        current?.release()
+        isReleasing = true
+        current?.release {
+            runOnUiThread {
+                isReleasing = false
+            }
+        }
         previewingRoles.clear()
         captureBusy = false
         activeSnapshotId = 0L
@@ -752,13 +816,12 @@ class DualCameraActivity : AppCompatActivity(), DualCameraController.Listener {
         Log.e(TAG, "Pipeline error: role=${error.role} kind=${error.kind} detail=${error.detail}")
         if (error.kind == DualCameraFailureKind.MAX_CAMERAS_IN_USE && maxCameraRetryCount < 1) {
             maxCameraRetryCount++
-            updateStatus("⏳ 底层硬件正在释放上一路相机通道，等待重试 (${maxCameraRetryCount}/1)…")
-            restartController(delayMs = 600L)
+            updateStatus("⏳ 并发通道繁忙，等待彻底释放后重试 (${maxCameraRetryCount}/1)…")
+            restartController()
             return
         }
         maxCameraRetryCount = 0
         val message = error.friendlyMessage()
-        cancelPendingRestart()
         releaseController()
         updateStatus("❌ $message", error = true)
         Toast.makeText(this, message, Toast.LENGTH_LONG).show()
@@ -923,7 +986,6 @@ class DualCameraActivity : AppCompatActivity(), DualCameraController.Listener {
     private companion object {
         const val TAG = "DualCameraActivity"
         const val PERMISSIONS_REQUEST_CODE = 2201
-        const val SWITCH_RESTART_DELAY_MS = 500L
         val COLOR_ACTIVE_MODE = 0xFF00897B.toInt()
         val COLOR_INACTIVE_MODE = 0xFF37474F.toInt()
         val COLOR_STATUS_OK = 0xFF00E676.toInt()

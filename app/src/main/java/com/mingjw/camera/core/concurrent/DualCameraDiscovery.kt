@@ -121,4 +121,46 @@ object DualCameraDiscovery {
             )
         )
     }
+
+    /**
+     * Filters candidate secondary camera IDs for a given [selectedPrimaryId].
+     *
+     * Prevents selecting physically incompatible camera combinations (such as two BACK cameras
+     * or two FRONT cameras on devices that do not support them in hardware), which inevitably
+     * leads to [android.hardware.camera2.CameraDevice.StateCallback.ERROR_MAX_CAMERAS_IN_USE].
+     *
+     * Official concurrent pairs are always preserved. Fallback candidates are strictly limited to
+     * opposite lens facing.
+     */
+    fun filterCompatibleSecondaryIds(
+        selectedPrimaryId: String,
+        allCameraIds: List<String>,
+        facingById: Map<String, Int>,
+        recommendedPairs: List<DualCameraPair>
+    ): List<String> {
+        val primaryFacing = facingById[selectedPrimaryId] ?: return allCameraIds.filter { it != selectedPrimaryId }
+
+        // 1. Official pairs linked to this primary camera
+        val officialSecondary = recommendedPairs
+            .filter { it.isOfficialConcurrent }
+            .mapNotNull { pair ->
+                when {
+                    pair.primaryId == selectedPrimaryId -> pair.secondaryId
+                    pair.secondaryId == selectedPrimaryId -> pair.primaryId
+                    else -> null
+                }
+            }
+            .distinct()
+
+        // 2. Fallback opposite-facing cameras (excluding primary itself)
+        val oppositeFacing = allCameraIds.filter { id ->
+            id != selectedPrimaryId &&
+                id !in officialSecondary &&
+                facingById[id]?.let { it != primaryFacing } == true
+        }
+
+        val result = (officialSecondary + oppositeFacing).distinct()
+        return result.ifEmpty { allCameraIds.filter { it != selectedPrimaryId } }
+    }
 }
+

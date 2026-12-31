@@ -34,6 +34,7 @@ import com.mingjw.camera.core.combo.PreviewTransform
 import com.mingjw.camera.core.combo.toDim
 import com.mingjw.camera.core.combo.toSize
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
 
 enum class DualCameraRole(val label: String) {
@@ -356,6 +357,15 @@ abstract class CameraStreamPipeline(
     @Volatile
     private var pendingSnapshotId: Long = 0L
 
+    @Volatile
+    private var shutdownCompletionCallback: (() -> Unit)? = null
+
+    private fun notifyShutdownComplete() {
+        val cb = shutdownCompletionCallback
+        shutdownCompletionCallback = null
+        cb?.invoke()
+    }
+
     val saveTag: String
         get() = if (role == DualCameraRole.PRIMARY) "IMG_DUAL_PRIMARY" else "IMG_DUAL_SECONDARY"
 
@@ -363,7 +373,9 @@ abstract class CameraStreamPipeline(
         override fun onOpened(camera: CameraDevice) {
             opening = false
             if (closed) {
+                Log.i(TAG, "onOpened($role) received while closed -> closing camera $cameraId immediately")
                 runCatching { camera.close() }
+                handler.postDelayed({ notifyShutdownComplete() }, 100L)
                 return
             }
             cameraDevice = camera
@@ -375,6 +387,10 @@ abstract class CameraStreamPipeline(
             opening = false
             if (cameraDevice === camera) cameraDevice = null
             runCatching { camera.close() }
+            if (closed) {
+                notifyShutdownComplete()
+                return
+            }
             fail(DualCameraError(role, DualCameraFailureKind.CAMERA_DISCONNECTED, "camera $cameraId disconnected"))
         }
 
@@ -382,6 +398,10 @@ abstract class CameraStreamPipeline(
             opening = false
             if (cameraDevice === camera) cameraDevice = null
             runCatching { camera.close() }
+            if (closed) {
+                notifyShutdownComplete()
+                return
+            }
             fail(DualCameraError.fromStateError(role, error))
         }
 
@@ -423,7 +443,7 @@ abstract class CameraStreamPipeline(
     /** Non-blocking safe teardown used to close the peer pipeline when one side fails. */
     fun abortOnFailure() {
         val posted = handler.post {
-            if (!closed) teardownPipeline()
+            teardownPipeline()
         }
         if (!posted) {
             Log.w(TAG, "$role: handler unavailable while aborting pipeline")
@@ -854,9 +874,23 @@ abstract class CameraStreamPipeline(
     }
 
     /** Final shutdown; runs on the handler thread queued just before quitting it. */
-    fun shutdown() {
+    fun shutdown(onComplete: () -> Unit = {}) {
         closed = true
         teardownPipeline()
+        if (opening) {
+            Log.i(TAG, "$role: camera is in-flight opening during shutdown, awaiting terminal callback...")
+            shutdownCompletionCallback = onComplete
+            handler.postDelayed({
+                if (shutdownCompletionCallback != null) {
+                    Log.w(TAG, "$role: openCamera timeout during shutdown, proceeding")
+                    notifyShutdownComplete()
+                }
+            }, 2500L)
+        } else {
+            handler.postDelayed({
+                onComplete()
+            }, 100L)
+        }
     }
 
     private companion object {
@@ -1235,9 +1269,13 @@ class DualCameraController(
     /**
      * Releases both pipelines in order: close capture sessions, close camera devices, close
      * ImageReaders, release preview surfaces, then stop and join both handler threads.
+     * Invokes [onClosed] on [mainHandler] when all pipelines have fully settled and devices are closed.
      */
-    fun release() {
-        if (!released.compareAndSet(false, true)) return
+    fun release(onClosed: (() -> Unit)? = null) {
+        if (!released.compareAndSet(false, true)) {
+            mainHandler.post { onClosed?.invoke() }
+            return
+        }
         mainHandler.removeCallbacks(snapshotTimeoutRunnable)
         synchronized(snapshotLock) {
             activeSnapshotId = 0L
@@ -1253,13 +1291,36 @@ class DualCameraController(
         detachListener(primaryPipeline.textureView, primaryListener)
         detachListener(secondaryPipeline.textureView, secondaryListener)
 
-        primaryHandler.post {
-            primaryPipeline.shutdown()
-            primaryThread.quitSafely()
+        val latch = AtomicInteger(2)
+        fun checkAllClosed() {
+            if (latch.decrementAndGet() == 0) {
+                mainHandler.post {
+                    Log.i(TAG, "All pipelines shutdown completed and cameras closed.")
+                    onClosed?.invoke()
+                }
+            }
         }
-        secondaryHandler.post {
-            secondaryPipeline.shutdown()
+
+        val postedPrimary = primaryHandler.post {
+            primaryPipeline.shutdown {
+                primaryThread.quitSafely()
+                checkAllClosed()
+            }
+        }
+        if (!postedPrimary) {
+            primaryThread.quitSafely()
+            checkAllClosed()
+        }
+
+        val postedSecondary = secondaryHandler.post {
+            secondaryPipeline.shutdown {
+                secondaryThread.quitSafely()
+                checkAllClosed()
+            }
+        }
+        if (!postedSecondary) {
             secondaryThread.quitSafely()
+            checkAllClosed()
         }
     }
 

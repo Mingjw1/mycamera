@@ -148,5 +148,60 @@ class DualCameraDiscoveryTest {
         assertTrue(onlyBack.isEmpty())
         assertTrue(empty.isEmpty())
     }
+
+    @Test
+    fun filterCompatibleSecondaryIdsExcludesSameFacingUnlessOfficial() {
+        val allIds = listOf("0", "1", "2", "3")
+        val facings = mapOf("0" to back, "1" to front, "2" to back, "3" to front)
+        val officialPairs = listOf(
+            DualCameraDiscovery.DualCameraPair("0", "1", isOfficialConcurrent = true)
+        )
+
+        // When primary is "0" (BACK): "1" is official, "3" is opposite facing, "2" (BACK) must be excluded
+        val secondaryFor0 = DualCameraDiscovery.filterCompatibleSecondaryIds(
+            selectedPrimaryId = "0",
+            allCameraIds = allIds,
+            facingById = facings,
+            recommendedPairs = officialPairs
+        )
+        assertEquals(listOf("1", "3"), secondaryFor0)
+
+        // When primary is "2" (BACK): "1" and "3" are opposite facing, "0" (BACK) must be excluded
+        val secondaryFor2 = DualCameraDiscovery.filterCompatibleSecondaryIds(
+            selectedPrimaryId = "2",
+            allCameraIds = allIds,
+            facingById = facings,
+            recommendedPairs = officialPairs
+        )
+        assertEquals(listOf("1", "3"), secondaryFor2)
+
+        // When primary is "1" (FRONT): "0" is official, "2" is opposite facing, "3" (FRONT) must be excluded
+        val secondaryFor1 = DualCameraDiscovery.filterCompatibleSecondaryIds(
+            selectedPrimaryId = "1",
+            allCameraIds = allIds,
+            facingById = facings,
+            recommendedPairs = officialPairs
+        )
+        assertEquals(listOf("0", "2"), secondaryFor1)
+    }
+
+    @Test
+    fun filterCompatibleSecondaryIdsIncludesSameFacingIfOfficial() {
+        val allIds = listOf("0", "1", "2")
+        val facings = mapOf("0" to back, "1" to front, "2" to back)
+        // Assume vendor officially supports two back cameras (0 and 2)
+        val officialPairs = listOf(
+            DualCameraDiscovery.DualCameraPair("0", "2", isOfficialConcurrent = true)
+        )
+
+        val secondaryFor0 = DualCameraDiscovery.filterCompatibleSecondaryIds(
+            selectedPrimaryId = "0",
+            allCameraIds = allIds,
+            facingById = facings,
+            recommendedPairs = officialPairs
+        )
+        // "2" is official even though same facing, "1" is opposite facing
+        assertEquals(listOf("2", "1"), secondaryFor0)
+    }
 }
 
